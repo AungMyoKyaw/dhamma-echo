@@ -36,12 +36,13 @@ Download the latest macOS `.dmg`, Linux `.tar.gz` / `.deb`, or Windows `.exe` / 
 
 Dhamma Echo turns a large Dhamma catalogue into a quiet desktop library instead of a feed. It helps you find a teaching, play a compatible source file, keep your place, and return later without creating an account.
 
-| Catalogue         | Current index |
-| ----------------- | ------------: |
-| Audio talks       |    **30,563** |
-| Video records     |    **14,474** |
-| Teachers          |       **257** |
-| Audio collections |       **429** |
+| Catalogue     | Current index |
+| ------------- | ------------: |
+| Audio talks   |    **30,563** |
+| Video records |    **14,865** |
+| eBooks        |     **2,532** |
+| Teachers      |       **256** |
+| Collections   |     **1,315** |
 
 The application does **not** host those media files. It catalogs records sourced from [Dhamma Download](https://www.dhammadownload.com/) and requests compatible media from the approved Dhamma Download hosts when you choose to play it. See [Data and licensing](#data-and-licensing) before redistributing catalogue data or media references.
 
@@ -50,7 +51,7 @@ The application does **not** host those media files. It catalogs records sourced
 - **Find what you came for.** Instant search across titles and teachers (with Myanmar Unicode normalization), plus filters by category, collection, teacher, language, and format.
 - **Listen without losing context.** Persistent player bar while browsing, with seek, 15-second jumps, playback speed, queue management, offline MP3 downloads, and per-talk resume positions.
 - **Audio and video share one library.** History, favorites, queue state, and resume positions work across supported MP3 audio and MP4 video.
-- **English and Myanmar UI.** Native bilingual localization (`en-US` and `my-MM`) with bundled Source Serif 4 headings.
+- **English UI with Myanmar Unicode support.** Clean English interface with Myanmar Unicode normalization and bundled Source Serif 4 headings.
 - **Return where you left off.** Recent listening activity and saved state stay on the device in a local SQLite database.
 - **Keep personal activity private.** No accounts, analytics, ads, telemetry, or cloud sync.
 
