@@ -1,60 +1,38 @@
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
 pub enum Locale {
     #[default]
     #[serde(rename = "en-US")]
     EnUs,
-    #[serde(rename = "my-MM")]
-    MyMm,
+}
+
+impl<'de> Deserialize<'de> for Locale {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let _ = String::deserialize(deserializer)?;
+        Ok(Self::EnUs)
+    }
 }
 
 impl Locale {
     pub fn code(self) -> &'static str {
-        match self {
-            Self::EnUs => "en-US",
-            Self::MyMm => "my-MM",
-        }
+        "en-US"
     }
 
-    pub fn from_code(raw: &str) -> Self {
-        if raw.trim().eq_ignore_ascii_case("my-MM") || raw.trim().eq_ignore_ascii_case("my") {
-            Self::MyMm
-        } else {
-            Self::EnUs
-        }
-    }
-
-    pub fn is_myanmar(self) -> bool {
-        matches!(self, Self::MyMm)
+    pub fn from_code(_raw: &str) -> Self {
+        Self::EnUs
     }
 
     pub fn display_name(self) -> &'static str {
-        match self {
-            Self::EnUs => "English",
-            Self::MyMm => "မြန်မာ",
-        }
-    }
-
-    pub fn toggle(self) -> Self {
-        match self {
-            Self::EnUs => Self::MyMm,
-            Self::MyMm => Self::EnUs,
-        }
+        "English"
     }
 }
 
-pub fn localize_digits(input: &str, locale: Locale) -> String {
-    if !locale.is_myanmar() {
-        return input.to_string();
-    }
-    input
-        .chars()
-        .map(|c| match c {
-            '0'..='9' => char::from_u32(0x1040 + (c as u32 - '0' as u32)).unwrap_or(c),
-            _ => c,
-        })
-        .collect()
+pub fn localize_digits(input: &str, _locale: Locale) -> String {
+    input.to_string()
 }
 
 pub fn format_number(value: i64, locale: Locale) -> String {
@@ -125,11 +103,8 @@ impl Copy {
     pub fn new(locale: Locale) -> Self {
         Self { locale }
     }
-    pub fn pick<'a>(&self, en: &'a str, my: &'a str) -> &'a str {
-        match self.locale {
-            Locale::EnUs => en,
-            Locale::MyMm => my,
-        }
+    pub fn pick<'a>(&self, en: &'a str, _my: &'a str) -> &'a str {
+        en
     }
     pub fn app_name(&self) -> &'static str {
         "Dhamma Echo"
@@ -349,10 +324,7 @@ impl Copy {
         self.pick("Clear search", "ရှာဖွေမှုရှင်းရန်")
     }
     pub fn no_results_for(&self, query: &str) -> String {
-        match self.locale {
-            Locale::EnUs => format!("No matching results for \"{query}\"."),
-            Locale::MyMm => format!("\"{query}\" နှင့် ကိုက်ညီသော ရလဒ် မတွေ့ပါ။"),
-        }
+        format!("No matching results for \"{query}\".")
     }
     pub fn browse_explore(&self) -> &'static str {
         self.pick("Browse Explore", "တရားတော်များ ရှာဖွေရန်")
@@ -416,10 +388,7 @@ impl Copy {
     }
     pub fn sleep_minutes(&self, mins: u32) -> String {
         let num = format_number(mins as i64, self.locale);
-        match self.locale {
-            Locale::EnUs => format!("{num}m"),
-            Locale::MyMm => format!("{num} မိနစ်"),
-        }
+        format!("{num}m")
     }
     pub fn volume(&self) -> &'static str {
         self.pick("Volume", "အသံအတိုးအကျယ်")
@@ -437,16 +406,10 @@ impl Copy {
         self.pick("Show video", "ဗီဒီယိုပြရန်")
     }
     pub fn preparing_video(&self, title: &str) -> String {
-        match self.locale {
-            Locale::EnUs => format!("Preparing video: {title}"),
-            Locale::MyMm => format!("ဗီဒီယို ပြင်ဆင်နေပါသည်: {title}"),
-        }
+        format!("Preparing video: {title}")
     }
     pub fn playing_video_audio(&self, title: &str) -> String {
-        match self.locale {
-            Locale::EnUs => format!("Playing video audio stream: {title}"),
-            Locale::MyMm => format!("ဗီဒီယို အသံဖွင့်နေပါသည်: {title}"),
-        }
+        format!("Playing video audio stream: {title}")
     }
     pub fn offline_storage(&self) -> &'static str {
         self.pick("Offline storage", "စက်တွင်းသိမ်းဆည်းမှု")
@@ -464,10 +427,7 @@ impl Copy {
         self.pick("About", "အကြောင်းအရာ")
     }
     pub fn version_label(&self, version: &str) -> String {
-        match self.locale {
-            Locale::EnUs => format!("Dhamma Echo v{version} · AGPL-3.0"),
-            Locale::MyMm => format!("Dhamma Echo v{version} · AGPL-3.0"),
-        }
+        format!("Dhamma Echo v{version} · AGPL-3.0")
     }
     pub fn dismiss(&self) -> &'static str {
         self.pick("Dismiss", "ပိတ်ရန်")
@@ -506,23 +466,14 @@ impl Copy {
         self.pick("Show keyboard shortcuts", "ကီးဘုတ်အတိုကောက်များ ပြရန်")
     }
     pub fn notif_downloaded(&self, title: &str) -> String {
-        match self.locale {
-            Locale::EnUs => format!("Downloaded: {title}"),
-            Locale::MyMm => format!("ဒေါင်းလုဒ်ပြီးပါပြီ: {title}"),
-        }
+        format!("Downloaded: {title}")
     }
     pub fn notif_downloading(&self, title: &str) -> String {
-        match self.locale {
-            Locale::EnUs => format!("Downloading: {title}"),
-            Locale::MyMm => format!("ဒေါင်းလုဒ်လုပ်နေသည်: {title}"),
-        }
+        format!("Downloading: {title}")
     }
     pub fn notif_queued_downloads(&self, count: usize) -> String {
         let num = format_number(count as i64, self.locale);
-        match self.locale {
-            Locale::EnUs => format!("Queued {num} items for offline download"),
-            Locale::MyMm => format!("အော့ဖ်လိုင်းဒေါင်းလုဒ်အတွက် {num} ပုဒ် စီထားပြီးပါပြီ"),
-        }
+        format!("Queued {num} items for offline download")
     }
     pub fn notif_open_external_hint(&self) -> &'static str {
         self.pick(
@@ -561,21 +512,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn formats_numbers_and_durations_in_both_locales() {
+    fn formats_numbers_and_durations() {
         assert_eq!(format_number(47960, Locale::EnUs), "47,960");
-        assert_eq!(format_number(47960, Locale::MyMm), "၄၇,၉၆၀");
         assert_eq!(format_duration(3725.0, Locale::EnUs), "1:02:05");
-        assert_eq!(format_duration(3725.0, Locale::MyMm), "၁:၀၂:၀၅");
         assert_eq!(format_bytes(15_728_640, Locale::EnUs), "15.0 MB");
         assert_eq!(format_rate(1.0, Locale::EnUs), "1×");
         assert_eq!(format_rate(1.5, Locale::EnUs), "1.5×");
-        assert_eq!(format_rate(1.25, Locale::MyMm), "၁.၂၅×");
     }
 
     #[test]
-    fn locale_roundtrip() {
-        assert_eq!(Locale::from_code("my-MM"), Locale::MyMm);
+    fn locale_defaults_to_english() {
+        assert_eq!(Locale::from_code("my-MM"), Locale::EnUs);
         assert_eq!(Locale::from_code("en-US"), Locale::EnUs);
-        assert_eq!(Locale::EnUs.toggle(), Locale::MyMm);
+        assert_eq!(Locale::EnUs.code(), "en-US");
     }
 }

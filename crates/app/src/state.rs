@@ -11,7 +11,7 @@ use dhamma_catalogue::{
     SearchQuery, Talk, Teacher, TeacherDetail,
 };
 use dhamma_downloads::{DownloadManager, DownloadStatus, remove_downloaded_file};
-use dhamma_i18n::{Copy as UiCopy, Locale};
+use dhamma_i18n::Copy as UiCopy;
 use dhamma_library_state::{
     HistoryEntry, RepeatMode, SettingsState, ThemePreference, UiState, UserStateStore,
 };
@@ -1524,27 +1524,6 @@ impl DhammaApp {
             ),
         };
         apply_bagan_theme(is_dark, window, cx);
-    }
-
-    pub fn set_locale(&mut self, locale: Locale, window: &mut Window, cx: &mut Context<Self>) {
-        self.settings.locale = locale;
-        if let Some(store) = &self.user_state {
-            let _ = store.save_settings(&self.settings);
-        }
-        let copy = UiCopy::new(locale);
-        self.explore_input.update(cx, |s, cx| {
-            s.set_placeholder(copy.search_placeholder(), window, cx)
-        });
-        self.teachers_input.update(cx, |s, cx| {
-            s.set_placeholder(copy.filter_teachers_placeholder(), window, cx)
-        });
-        self.collections_input.update(cx, |s, cx| {
-            s.set_placeholder(copy.filter_collections_placeholder(), window, cx)
-        });
-        self.command_input.update(cx, |s, cx| {
-            s.set_placeholder(copy.command_palette_placeholder(), window, cx)
-        });
-        cx.notify();
     }
 
     pub fn set_browse_limit(&mut self, limit: i64, cx: &mut Context<Self>) {

@@ -1,4 +1,4 @@
-use dhamma_i18n::{Locale, format_bytes, format_number, format_rate};
+use dhamma_i18n::{format_bytes, format_number, format_rate};
 use dhamma_library_state::ThemePreference;
 use gpui_kit::component::{
     ActiveTheme as _, Sizable as _,
@@ -77,51 +77,6 @@ pub fn render_settings(app: &DhammaApp, cx: &mut Context<DhammaApp>) -> impl Int
                                     }))
                             },
                         ))),
-                )
-                .child(
-                    // Language
-                    v_flex()
-                        .p_4()
-                        .gap_3()
-                        .rounded(px(12.))
-                        .bg(bagan.surface)
-                        .border_1()
-                        .border_color(cx.theme().border)
-                        .child(section_heading(copy.language(), cx))
-                        .child(
-                            h_flex()
-                                .gap_2()
-                                .child(
-                                    Button::new("set-lang-en")
-                                        .small()
-                                        .map(|b| {
-                                            if app.settings.locale == Locale::EnUs {
-                                                b.primary()
-                                            } else {
-                                                b.ghost()
-                                            }
-                                        })
-                                        .label(Locale::EnUs.display_name())
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.set_locale(Locale::EnUs, window, cx)
-                                        })),
-                                )
-                                .child(
-                                    Button::new("set-lang-my")
-                                        .small()
-                                        .map(|b| {
-                                            if app.settings.locale == Locale::MyMm {
-                                                b.primary()
-                                            } else {
-                                                b.ghost()
-                                            }
-                                        })
-                                        .label(Locale::MyMm.display_name())
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.set_locale(Locale::MyMm, window, cx)
-                                        })),
-                                ),
-                        ),
                 )
                 .child(
                     // Playback defaults

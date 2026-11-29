@@ -151,8 +151,6 @@ mod tests {
             window.render_frame(cx);
             window.click("nav-settings", cx);
             window.render_frame(cx);
-            window.click("set-lang-my", cx);
-            window.render_frame(cx);
             window.click("set-theme-dark", cx);
             window.render_frame(cx);
             window.click("sidebar-collapse-btn", cx);
@@ -162,7 +160,7 @@ mod tests {
 
         app.read_with(cx, |a, _| {
             assert_eq!(a.route, Route::Settings);
-            assert_eq!(a.settings.locale, dhamma_i18n::Locale::MyMm);
+            assert_eq!(a.settings.locale, dhamma_i18n::Locale::EnUs);
             assert_eq!(
                 a.settings.theme,
                 dhamma_library_state::ThemePreference::Dark

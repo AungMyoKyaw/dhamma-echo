@@ -288,15 +288,21 @@ pub fn render_talk_row(
                         }),
                 ),
         )
-        .child(format_badge(
-            if fmt_upper.is_empty() {
-                "MEDIA".to_string()
-            } else {
-                fmt_upper
-            },
-            talk.is_video() || talk.is_ebook(),
-            bagan,
-        ))
+        .child(
+            h_flex()
+                .w(px(56.))
+                .flex_shrink_0()
+                .justify_center()
+                .child(format_badge(
+                    if fmt_upper.is_empty() {
+                        "MEDIA".to_string()
+                    } else {
+                        fmt_upper
+                    },
+                    talk.is_video() || talk.is_ebook(),
+                    bagan,
+                )),
+        )
         .when(is_downloaded, |row| {
             row.child(
                 div()
@@ -340,6 +346,8 @@ pub fn render_talk_row(
         })
         .child(
             h_flex()
+                .w(px(108.))
+                .justify_end()
                 .gap_1()
                 .flex_shrink_0()
                 .child(
