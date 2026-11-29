@@ -6,6 +6,7 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
     input::Input,
+    spinner::Spinner,
     v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
@@ -30,6 +31,12 @@ pub fn render_explore(app: &DhammaApp, cx: &mut Context<DhammaApp>) -> impl Into
     let can_load_more = (app.explore_items.len() as i64) < app.explore_total;
     let item_sizes = app.item_sizes_for_explore();
     let active_kind = app.explore_kind;
+    let active_lang = app.explore_language.clone();
+    let lang_pills: [(Option<&'static str>, &'static str, &'static str); 3] = [
+        (None, copy.filter_all(), "explore-lang-all"),
+        (Some("my"), "မြန်မာ", "explore-lang-my"),
+        (Some("en"), "English", "explore-lang-en"),
+    ];
 
     let filter_pills = [
         (MediaKind::All, copy.filter_all(), "explore-filter-all"),
@@ -61,11 +68,40 @@ pub fn render_explore(app: &DhammaApp, cx: &mut Context<DhammaApp>) -> impl Into
                 .items_center()
                 .child(page_title(copy.nav_explore(), cx))
                 .child(
+                    h_flex()
+                        .gap_2()
+                        .items_center()
+                        .when(app.explore_loading, |row| row.child(Spinner::new().small()))
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(total_label),
+                        ),
+                ),
+        )
+        .child(
+            h_flex()
+                .gap_1()
+                .items_center()
+                .child(
                     div()
                         .text_xs()
                         .text_color(cx.theme().muted_foreground)
-                        .child(total_label),
-                ),
+                        .mr_1()
+                        .child(copy.language()),
+                )
+                .children(lang_pills.into_iter().map(|(lang_code, label, id)| {
+                    let is_active = active_lang.as_deref() == lang_code;
+                    let lang_owned = lang_code.map(str::to_string);
+                    Button::new(id)
+                        .xsmall()
+                        .map(|b| if is_active { b.primary() } else { b.ghost() })
+                        .label(label)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.set_explore_language(lang_owned.clone(), cx);
+                        }))
+                })),
         )
         .child(
             h_flex()

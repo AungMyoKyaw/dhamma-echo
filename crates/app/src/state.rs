@@ -29,6 +29,7 @@ use crate::{
 };
 
 pub struct DhammaApp {
+    pub catalogue_path: Option<PathBuf>,
     pub catalogue: Option<CatalogueStore>,
     pub user_state: Option<UserStateStore>,
     pub downloads_dir: PathBuf,
@@ -51,8 +52,13 @@ pub struct DhammaApp {
 
     // Explore state
     pub explore_kind: MediaKind,
+    pub explore_language: Option<String>,
     pub explore_items: Vec<Talk>,
+    pub explore_item_sizes: Rc<Vec<gpui_kit::Size<gpui_kit::Pixels>>>,
     pub explore_total: i64,
+    pub explore_loading: bool,
+    explore_gen: u64,
+    command_gen: u64,
     pub explore_scroll: VirtualListScrollHandle,
     pub explore_input: Entity<InputState>,
     pub teachers_input: Entity<InputState>,
@@ -104,8 +110,9 @@ impl DhammaApp {
         let state_db_path = data_dir.join("state.sqlite");
 
         let mut startup_error = None;
-        let catalogue = match locate_catalogue_db() {
-            Some(path) => match CatalogueStore::open(&path) {
+        let catalogue_path = locate_catalogue_db();
+        let catalogue = match catalogue_path.as_ref() {
+            Some(path) => match CatalogueStore::open(path) {
                 Ok(store) => Some(store),
                 Err(e) => {
                     startup_error = Some(format!("Failed to open catalogue: {e}"));
@@ -218,7 +225,15 @@ impl DhammaApp {
             }
         }));
 
+        subscriptions.push(cx.observe_window_appearance(window, |this, window, cx| {
+            if this.settings.theme == ThemePreference::System {
+                this.apply_theme_preference(Some(window), cx);
+                cx.notify();
+            }
+        }));
+
         let mut app = Self {
+            catalogue_path,
             catalogue,
             user_state,
             downloads_dir,
@@ -236,8 +251,13 @@ impl DhammaApp {
             active_teacher: None,
             active_collection: None,
             explore_kind: MediaKind::All,
+            explore_language: None,
             explore_items: Vec::new(),
+            explore_item_sizes: Rc::new(Vec::new()),
             explore_total: 0,
+            explore_loading: false,
+            explore_gen: 0,
+            command_gen: 0,
             explore_scroll: VirtualListScrollHandle::new(),
             explore_input,
             teachers_input,
@@ -316,6 +336,7 @@ impl DhammaApp {
                 self.current_talk = Some(talk);
             }
         }
+        self.rebuild_explore_sizes();
         self.refresh_user_talk_lists();
         cx.notify();
     }
@@ -467,36 +488,81 @@ impl DhammaApp {
         }
     }
 
+    fn rebuild_explore_sizes(&mut self) {
+        self.explore_item_sizes =
+            Rc::new(vec![
+                gpui_kit::size(gpui_kit::px(1200.), gpui_kit::px(64.));
+                self.explore_items.len()
+            ]);
+    }
+
     pub fn refresh_explore(&mut self, append: bool, cx: &mut Context<Self>) {
-        let query_text = self.explore_input.read(cx).value().to_string();
-        let offset = if append {
-            self.explore_items.len() as i64
-        } else {
-            0
-        };
-        if let Some(cat) = &self.catalogue
-            && let Ok(page) = cat.search_media(&SearchQuery {
-                text: query_text,
-                kind: self.explore_kind,
-                limit: self.settings.browse_limit,
-                offset,
-                ..Default::default()
-            })
-        {
-            if append {
-                self.explore_items.extend(page.items);
+        let query = SearchQuery {
+            text: self.explore_input.read(cx).value().to_string(),
+            kind: self.explore_kind,
+            language: self.explore_language.clone(),
+            limit: self.settings.browse_limit,
+            offset: if append {
+                self.explore_items.len() as i64
             } else {
-                self.explore_items = page.items;
-            }
-            self.explore_total = page.total;
-        }
+                0
+            },
+            ..Default::default()
+        };
+        self.explore_gen = self.explore_gen.wrapping_add(1);
+        let gen_id = self.explore_gen;
+
+        let Some(db_path) = self.catalogue_path.clone() else {
+            return;
+        };
+        self.explore_loading = true;
         cx.notify();
+
+        let task = cx.background_executor().spawn(async move {
+            CatalogueStore::open(&db_path)
+                .and_then(|store| store.search_media(&query))
+                .ok()
+        });
+
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |app, cx| {
+                if app.explore_gen != gen_id {
+                    return;
+                }
+                app.explore_loading = false;
+                if let Some(page) = result {
+                    if append {
+                        app.explore_items.extend(page.items);
+                    } else {
+                        app.explore_items = page.items;
+                    }
+                    app.explore_total = page.total;
+                    app.rebuild_explore_sizes();
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub fn set_explore_kind(&mut self, kind: MediaKind, cx: &mut Context<Self>) {
         if self.explore_kind != kind {
             self.explore_kind = kind;
             self.refresh_explore(false, cx);
+        }
+    }
+
+    pub fn set_explore_language(&mut self, lang: Option<String>, cx: &mut Context<Self>) {
+        if self.explore_language != lang {
+            self.explore_language = lang;
+            self.refresh_explore(false, cx);
+        }
+    }
+
+    pub fn retry_playback(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(talk) = self.current_talk.clone() {
+            self.play_talk(talk, window, cx);
         }
     }
 
@@ -523,12 +589,28 @@ impl DhammaApp {
 
     pub fn refresh_command_search(&mut self, cx: &mut Context<Self>) {
         let query = self.command_input.read(cx).value().to_string();
-        if let Some(cat) = &self.catalogue
-            && let Ok(res) = cat.quick_search(&query, 6)
-        {
-            self.command_results = res;
-        }
-        cx.notify();
+        self.command_gen = self.command_gen.wrapping_add(1);
+        let gen_id = self.command_gen;
+        let Some(db_path) = self.catalogue_path.clone() else {
+            return;
+        };
+        let task = cx.background_executor().spawn(async move {
+            CatalogueStore::open(&db_path)
+                .and_then(|store| store.quick_search(&query, 6))
+                .ok()
+        });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |app, cx| {
+                if app.command_gen == gen_id
+                    && let Some(res) = result
+                {
+                    app.command_results = res;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     pub fn refresh_user_talk_lists(&mut self) {
@@ -882,9 +964,6 @@ impl DhammaApp {
     }
 
     pub fn item_sizes_for_explore(&self) -> Rc<Vec<gpui_kit::Size<gpui_kit::Pixels>>> {
-        Rc::new(vec![
-            gpui_kit::size(gpui_kit::px(1200.), gpui_kit::px(64.));
-            self.explore_items.len()
-        ])
+        Rc::clone(&self.explore_item_sizes)
     }
 }

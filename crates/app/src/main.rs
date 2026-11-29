@@ -6,6 +6,7 @@ mod views;
 
 use dhamma_catalogue::CatalogueStore;
 use dhamma_theme::{DhammaAssets, apply_bagan_theme, register_bundled_fonts};
+use gpui_kit::component::TitleBar;
 use gpui_kit::{App, AppContext as _, Bounds, KeyBinding, WindowBounds, WindowOptions, px, size};
 
 use crate::{actions::*, platform::locate_catalogue_db, state::DhammaApp};
@@ -75,6 +76,7 @@ fn main() {
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
                     window_min_size: Some(size(px(860.), px(620.))),
+                    titlebar: Some(TitleBar::title_bar_options()),
                     ..Default::default()
                 },
                 cx,
@@ -158,6 +160,30 @@ mod tests {
             assert_eq!(
                 a.settings.theme,
                 dhamma_library_state::ThemePreference::Dark
+            );
+        });
+
+        // Verify Explore filters, TitleBar back, and Theme toggle
+        cx.update_window(window, |_, window, cx| {
+            window.click("titlebar-theme-toggle", cx);
+            window.render_frame(cx);
+            window.click("nav-explore", cx);
+            window.render_frame(cx);
+            window.click("explore-filter-ebook", cx);
+            window.render_frame(cx);
+            window.click("explore-lang-en", cx);
+            window.render_frame(cx);
+            window.click("titlebar-back", cx);
+            window.render_frame(cx);
+        })
+        .expect("explore filters and titlebar controls");
+
+        app.read_with(cx, |a, _| {
+            assert_eq!(a.explore_kind, dhamma_catalogue::MediaKind::Ebook);
+            assert_eq!(a.explore_language.as_deref(), Some("en"));
+            assert_eq!(
+                a.settings.theme,
+                dhamma_library_state::ThemePreference::Light
             );
         });
     }

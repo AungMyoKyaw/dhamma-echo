@@ -417,4 +417,34 @@ mod tests {
         assert_eq!(store.load_queue_ids().unwrap(), vec![10, 20, 30]);
         let _ = fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn migrates_legacy_tauri_user_db_readonly() {
+        let dir = std::env::temp_dir().join(format!("dhamma-mig-test-{}", now_millis()));
+        let legacy_dir = dir.join("legacy");
+        fs::create_dir_all(&legacy_dir).unwrap();
+        let legacy_db = legacy_dir.join("user.db");
+        {
+            let conn = Connection::open(&legacy_db).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE kv (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                 INSERT INTO kv VALUES ('favorites', '[101, 202]');",
+            )
+            .unwrap();
+        }
+        let mtime_before = fs::metadata(&legacy_db).unwrap().modified().unwrap();
+        let new_db = dir.join("state.sqlite");
+        let store = UserStateStore::open(
+            &new_db,
+            &MigrationSources {
+                tauri_app_data_dir: Some(legacy_dir),
+            },
+        )
+        .unwrap();
+        let favs = store.load_favorites().unwrap();
+        assert!(favs.contains(&101) && favs.contains(&202));
+        let mtime_after = fs::metadata(&legacy_db).unwrap().modified().unwrap();
+        assert_eq!(mtime_before, mtime_after);
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

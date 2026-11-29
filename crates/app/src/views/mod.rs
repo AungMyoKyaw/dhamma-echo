@@ -6,9 +6,10 @@ pub mod library;
 pub mod settings;
 pub mod teachers;
 
+use dhamma_library_state::ThemePreference;
 use dhamma_theme::DISPLAY_FONT;
 use gpui_kit::component::{
-    ActiveTheme as _, Sizable as _,
+    ActiveTheme as _, Sizable as _, TitleBar,
     button::{Button, ButtonVariants as _},
     h_flex, v_flex,
 };
@@ -126,6 +127,82 @@ impl Render for DhammaApp {
                 this.video_fullscreen = !this.video_fullscreen;
                 cx.notify();
             }))
+            .when(!self.video_fullscreen, |root| {
+                let is_dark = cx.theme().is_dark();
+                let can_back = !self.route_history.is_empty();
+                let route_label = match self.route {
+                    Route::Home => copy.nav_home(),
+                    Route::Explore => copy.nav_explore(),
+                    Route::Teachers | Route::TeacherDetail(_) => copy.nav_teachers(),
+                    Route::Collections | Route::CollectionDetail(_) => copy.nav_collections(),
+                    Route::Library(_) => copy.nav_library(),
+                    Route::Settings => copy.nav_settings(),
+                };
+                root.child(
+                    TitleBar::new().child(
+                        h_flex()
+                            .w_full()
+                            .items_center()
+                            .justify_between()
+                            .pr_2()
+                            .child(
+                                h_flex()
+                                    .gap_2()
+                                    .items_center()
+                                    .when(can_back, |row| {
+                                        row.child(
+                                            Button::new("titlebar-back")
+                                                .xsmall()
+                                                .ghost()
+                                                .icon(svg_icon("icons/chevron-left.svg"))
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.navigate_back(cx);
+                                                })),
+                                        )
+                                    })
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .font_weight(gpui_kit::FontWeight::MEDIUM)
+                                            .text_color(cx.theme().muted_foreground)
+                                            .child(route_label),
+                                    ),
+                            )
+                            .child(
+                                h_flex()
+                                    .gap_1()
+                                    .items_center()
+                                    .child(
+                                        Button::new("titlebar-theme-toggle")
+                                            .xsmall()
+                                            .ghost()
+                                            .label(if is_dark { "Light" } else { "Dark" })
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                let next = if is_dark {
+                                                    ThemePreference::Light
+                                                } else {
+                                                    ThemePreference::Dark
+                                                };
+                                                this.set_theme(next, window, cx);
+                                            })),
+                                    )
+                                    .child(
+                                        Button::new("titlebar-shortcuts")
+                                            .xsmall()
+                                            .ghost()
+                                            .label("?")
+                                            .on_click(cx.listener(|_, _, window, cx| {
+                                                open_shortcuts_dialog(
+                                                    cx.entity().clone(),
+                                                    window,
+                                                    cx,
+                                                );
+                                            })),
+                                    ),
+                            ),
+                    ),
+                )
+            })
             .child(
                 // Top workspace region: Sidebar + Main Canvas
                 h_flex()

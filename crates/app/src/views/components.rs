@@ -10,12 +10,14 @@ use gpui_kit::component::{
     h_flex,
     input::Input,
     slider::Slider,
+    spinner::Spinner,
     v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, Context, Entity, Focusable as _, InteractiveElement as _, IntoElement,
-    ParentElement as _, SharedString, Styled as _, StyledImage as _, Window, div, img, px,
+    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
+    StyledImage as _, Window, div, img, px,
 };
 
 use crate::{platform::primary_modifier_label, routes::Route, state::DhammaApp};
@@ -313,44 +315,97 @@ pub fn render_player_bar(app: &DhammaApp, cx: &mut Context<DhammaApp>) -> impl I
         .border_t_1()
         .border_color(cx.theme().border)
         .child(
-            // Left: Track info
-            h_flex().w(px(280.)).min_w_0().gap_3().items_center().child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .gap(px(2.))
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                            .text_color(cx.theme().foreground)
-                            .truncate()
-                            .child(
-                                app.current_talk
-                                    .as_ref()
-                                    .map(|t| t.title.clone())
-                                    .unwrap_or_else(|| copy.nothing_playing().to_string()),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(if app.playback_error.is_some() {
-                                bagan.danger
+            // Left: Track info + Favorite + Retry
+            h_flex()
+                .w(px(300.))
+                .min_w_0()
+                .gap_2()
+                .items_center()
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap(px(2.))
+                        .child(
+                            div()
+                                .text_sm()
+                                .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                                .text_color(cx.theme().foreground)
+                                .truncate()
+                                .child(
+                                    app.current_talk
+                                        .as_ref()
+                                        .map(|t| t.title.clone())
+                                        .unwrap_or_else(|| copy.nothing_playing().to_string()),
+                                ),
+                        )
+                        .child(
+                            h_flex()
+                                .gap_2()
+                                .items_center()
+                                .child(
+                                    div()
+                                        .id("player-subtitle")
+                                        .text_xs()
+                                        .text_color(if app.playback_error.is_some() {
+                                            bagan.danger
+                                        } else {
+                                            cx.theme().muted_foreground
+                                        })
+                                        .truncate()
+                                        .when_some(
+                                            app.current_talk.as_ref().and_then(|t| t.teacher_id),
+                                            |el, tid| {
+                                                el.cursor_pointer().on_click(cx.listener(
+                                                    move |this, _, _, cx| {
+                                                        this.navigate(
+                                                            Route::TeacherDetail(tid),
+                                                            cx,
+                                                        );
+                                                    },
+                                                ))
+                                            },
+                                        )
+                                        .child(
+                                            app.playback_error
+                                                .clone()
+                                                .or_else(|| {
+                                                    app.current_talk
+                                                        .as_ref()
+                                                        .map(|t| t.teacher_name.clone())
+                                                })
+                                                .unwrap_or_default(),
+                                        ),
+                                )
+                                .when(app.playback_error.is_some(), |row| {
+                                    row.child(
+                                        Button::new("player-retry")
+                                            .xsmall()
+                                            .ghost()
+                                            .label(copy.retry())
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.retry_playback(window, cx);
+                                            })),
+                                    )
+                                }),
+                        ),
+                )
+                .when_some(app.current_talk.as_ref().map(|t| t.id), |row, tid| {
+                    let is_fav = app.favorites.contains(&tid);
+                    row.child(
+                        Button::new("player-fav-btn")
+                            .small()
+                            .ghost()
+                            .icon(svg_icon(if is_fav {
+                                "icons/heart-filled.svg"
                             } else {
-                                cx.theme().muted_foreground
-                            })
-                            .truncate()
-                            .child(
-                                app.playback_error
-                                    .clone()
-                                    .or_else(|| {
-                                        app.current_talk.as_ref().map(|t| t.teacher_name.clone())
-                                    })
-                                    .unwrap_or_default(),
-                            ),
-                    ),
-            ),
+                                "icons/heart.svg"
+                            }))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.toggle_favorite(tid, cx);
+                            })),
+                    )
+                }),
         )
         .child(
             // Center: Controls + Scrubber
@@ -389,6 +444,7 @@ pub fn render_player_bar(app: &DhammaApp, cx: &mut Context<DhammaApp>) -> impl I
                                 .icon(svg_icon("icons/forward15.svg"))
                                 .on_click(cx.listener(|this, _, _, cx| this.seek_by(15.0, cx))),
                         )
+                        .when(app.is_buffering, |row| row.child(Spinner::new().small()))
                         .child(
                             Button::new("player-next")
                                 .small()

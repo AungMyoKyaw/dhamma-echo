@@ -430,3 +430,46 @@ fn map_talk(row: &Row<'_>) -> rusqlite::Result<Talk> {
         media_type: normalize_text(&row.get::<_, String>(12)?),
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bundled_catalogue_is_readonly_and_queryable() {
+        let db = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../resources/dhamma.db");
+        if !db.is_file() {
+            return;
+        }
+        let store = CatalogueStore::open(&db).expect("open bundled catalogue");
+        let summary = store.summary().expect("summary");
+        assert!(summary.total_items > 40_000);
+        assert!(summary.ebook_count > 2_000);
+
+        let teachers = store.teachers(None).expect("teachers");
+        assert!(!teachers.is_empty());
+        assert!(teachers[0].is_featured);
+
+        let ebooks = store
+            .search_media(&SearchQuery {
+                kind: MediaKind::Ebook,
+                limit: 10,
+                ..Default::default()
+            })
+            .expect("ebooks");
+        assert_eq!(ebooks.items.len(), 10);
+        assert!(ebooks.items.iter().all(Talk::is_ebook));
+
+        let quick = store.quick_search("", 5).expect("quick");
+        assert!(!quick.teachers.is_empty());
+        assert!(!quick.collections.is_empty());
+
+        // Enforce PRAGMA query_only = true
+        assert!(
+            store
+                .conn
+                .execute("DELETE FROM teachers WHERE id = -1", [])
+                .is_err()
+        );
+    }
+}
