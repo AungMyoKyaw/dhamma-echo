@@ -1115,130 +1115,272 @@ pub fn open_command_palette_dialog(
                             .child(copy.empty_results()),
                     )
                 })
-                .when(!results.teachers.is_empty(), |col| {
+                .when(!no_results, |col| {
                     col.child(
-                        v_flex()
-                            .gap_1()
+                        div()
+                            .id("cmd-palette-scroll")
+                            .w_full()
+                            .max_h(px(440.))
+                            .overflow_y_scrollbar()
                             .child(
-                                div()
-                                    .text_xs()
-                                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(copy.nav_teachers()),
-                            )
-                            .children(results.teachers.iter().take(4).enumerate().map(
-                                |(i, teacher)| {
-                                    let tid = teacher.id;
-                                    let is_sel = selected_idx == i;
-                                    let app_nav = app_entity.clone();
-                                    Button::new(SharedString::from(format!("cmd-t-{tid}")))
-                                        .w_full()
-                                        .justify_start()
-                                        .map(|b| if is_sel { b.primary() } else { b.ghost() })
-                                        .icon(svg_icon("icons/teachers.svg"))
-                                        .label(teacher.name.clone())
-                                        .on_click(move |_, window, cx| {
-                                            app_nav.update(cx, |a, cx| {
-                                                a.navigate(Route::TeacherDetail(tid), cx)
-                                            });
-                                            window.close_dialog(cx);
-                                        })
-                                },
-                            )),
-                    )
-                })
-                .when(!results.collections.is_empty(), |col| {
-                    col.child(
-                        v_flex()
-                            .gap_1()
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(copy.nav_collections()),
-                            )
-                            .children(results.collections.iter().take(4).enumerate().map(
-                                |(i, col_item)| {
-                                    let cid = col_item.id;
-                                    let is_sel = selected_idx == t_count + i;
-                                    let app_nav = app_entity.clone();
-                                    Button::new(SharedString::from(format!("cmd-c-{cid}")))
-                                        .w_full()
-                                        .justify_start()
-                                        .map(|b| if is_sel { b.primary() } else { b.ghost() })
-                                        .icon(svg_icon("icons/book.svg"))
-                                        .label(col_item.name.clone())
-                                        .on_click(move |_, window, cx| {
-                                            app_nav.update(cx, |a, cx| {
-                                                a.navigate(Route::CollectionDetail(cid), cx)
-                                            });
-                                            window.close_dialog(cx);
-                                        })
-                                },
-                            )),
-                    )
-                })
-                .when(!results.talks.is_empty(), |col| {
-                    col.child(
-                        v_flex()
-                            .gap_1()
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(copy.talks_heading()),
-                            )
-                            .children(results.talks.iter().take(5).enumerate().map(|(i, talk)| {
-                                let t = talk.clone();
-                                let is_sel = selected_idx == t_count + c_count + i;
-                                let app_play = app_entity.clone();
-                                h_flex()
-                                    .id(SharedString::from(format!("cmd-talk-{}", t.id)))
+                                v_flex()
                                     .w_full()
-                                    .px_2p5()
-                                    .py_1p5()
-                                    .gap_2()
-                                    .items_center()
-                                    .rounded(px(8.))
-                                    .cursor_pointer()
-                                    .map(|el| {
-                                        if is_sel {
-                                            el.bg(bagan.lacquer).text_color(bagan.on_lacquer)
-                                        } else {
-                                            el.hover(|s| s.bg(cx.theme().list_hover))
-                                        }
+                                    .flex_shrink_0()
+                                    .gap_3()
+                                    .when(!results.teachers.is_empty(), |col| {
+                                        col.child(
+                                            v_flex()
+                                                .gap_1()
+                                                .child(
+                                                    div()
+                                                        .text_xs()
+                                                        .font_weight(
+                                                            gpui_kit::FontWeight::SEMIBOLD,
+                                                        )
+                                                        .text_color(cx.theme().muted_foreground)
+                                                        .child(copy.nav_teachers()),
+                                                )
+                                                .children(
+                                                    results.teachers.iter().take(4).enumerate().map(
+                                                        |(i, teacher)| {
+                                                            let tid = teacher.id;
+                                                            let is_sel = selected_idx == i;
+                                                            let app_nav = app_entity.clone();
+                                                            h_flex()
+                                                                .id(SharedString::from(format!(
+                                                                    "cmd-t-{tid}"
+                                                                )))
+                                                                .w_full()
+                                                                .h(px(34.))
+                                                                .px_2p5()
+                                                                .gap_2()
+                                                                .items_center()
+                                                                .rounded(px(8.))
+                                                                .cursor_pointer()
+                                                                .map(|el| {
+                                                                    if is_sel {
+                                                                        el.bg(bagan.lacquer)
+                                                                            .text_color(
+                                                                                bagan.on_lacquer,
+                                                                            )
+                                                                    } else {
+                                                                        el.text_color(
+                                                                            cx.theme().foreground,
+                                                                        )
+                                                                        .hover(|s| {
+                                                                            s.bg(cx
+                                                                                .theme()
+                                                                                .list_hover)
+                                                                        })
+                                                                    }
+                                                                })
+                                                                .on_click(move |_, window, cx| {
+                                                                    app_nav.update(cx, |a, cx| {
+                                                                        a.navigate(
+                                                                            Route::TeacherDetail(
+                                                                                tid,
+                                                                            ),
+                                                                            cx,
+                                                                        )
+                                                                    });
+                                                                    window.close_dialog(cx);
+                                                                })
+                                                                .child(
+                                                                    svg_icon("icons/teachers.svg")
+                                                                        .size(px(14.)),
+                                                                )
+                                                                .child(
+                                                                    div()
+                                                                        .flex_1()
+                                                                        .min_w_0()
+                                                                        .text_sm()
+                                                                        .truncate()
+                                                                        .child(
+                                                                            teacher.name.clone(),
+                                                                        ),
+                                                                )
+                                                        },
+                                                    ),
+                                                ),
+                                        )
                                     })
-                                    .on_click(move |_, window, cx| {
-                                        app_play
-                                            .update(cx, |a, cx| a.play_talk(t.clone(), window, cx));
-                                        window.close_dialog(cx);
+                                    .when(!results.collections.is_empty(), |col| {
+                                        col.child(
+                                            v_flex()
+                                                .gap_1()
+                                                .child(
+                                                    div()
+                                                        .text_xs()
+                                                        .font_weight(
+                                                            gpui_kit::FontWeight::SEMIBOLD,
+                                                        )
+                                                        .text_color(cx.theme().muted_foreground)
+                                                        .child(copy.nav_collections()),
+                                                )
+                                                .children(
+                                                    results
+                                                        .collections
+                                                        .iter()
+                                                        .take(4)
+                                                        .enumerate()
+                                                        .map(|(i, col_item)| {
+                                                            let cid = col_item.id;
+                                                            let is_sel =
+                                                                selected_idx == t_count + i;
+                                                            let app_nav = app_entity.clone();
+                                                            h_flex()
+                                                                .id(SharedString::from(format!(
+                                                                    "cmd-c-{cid}"
+                                                                )))
+                                                                .w_full()
+                                                                .h(px(34.))
+                                                                .px_2p5()
+                                                                .gap_2()
+                                                                .items_center()
+                                                                .rounded(px(8.))
+                                                                .cursor_pointer()
+                                                                .map(|el| {
+                                                                    if is_sel {
+                                                                        el.bg(bagan.lacquer)
+                                                                            .text_color(
+                                                                                bagan.on_lacquer,
+                                                                            )
+                                                                    } else {
+                                                                        el.text_color(
+                                                                            cx.theme().foreground,
+                                                                        )
+                                                                        .hover(|s| {
+                                                                            s.bg(cx
+                                                                                .theme()
+                                                                                .list_hover)
+                                                                        })
+                                                                    }
+                                                                })
+                                                                .on_click(move |_, window, cx| {
+                                                                    app_nav.update(cx, |a, cx| {
+                                                                        a.navigate(
+                                                                            Route::CollectionDetail(
+                                                                                cid,
+                                                                            ),
+                                                                            cx,
+                                                                        )
+                                                                    });
+                                                                    window.close_dialog(cx);
+                                                                })
+                                                                .child(
+                                                                    svg_icon("icons/book.svg")
+                                                                        .size(px(14.)),
+                                                                )
+                                                                .child(
+                                                                    div()
+                                                                        .flex_1()
+                                                                        .min_w_0()
+                                                                        .text_sm()
+                                                                        .truncate()
+                                                                        .child(
+                                                                            col_item.name.clone(),
+                                                                        ),
+                                                                )
+                                                        }),
+                                                ),
+                                        )
                                     })
-                                    .child(svg_icon("icons/play.svg").size(px(14.)))
-                                    .child(
-                                        v_flex()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .child(
-                                                div()
-                                                    .text_sm()
-                                                    .truncate()
-                                                    .child(talk.title.clone()),
-                                            )
-                                            .child(
-                                                div()
-                                                    .text_xs()
-                                                    .text_color(if is_sel {
-                                                        bagan.on_lacquer.opacity(0.8)
-                                                    } else {
-                                                        cx.theme().muted_foreground
-                                                    })
-                                                    .truncate()
-                                                    .child(talk.teacher_name.clone()),
-                                            ),
-                                    )
-                            })),
+                                    .when(!results.talks.is_empty(), |col| {
+                                        col.child(
+                                            v_flex()
+                                                .gap_1()
+                                                .child(
+                                                    div()
+                                                        .text_xs()
+                                                        .font_weight(
+                                                            gpui_kit::FontWeight::SEMIBOLD,
+                                                        )
+                                                        .text_color(cx.theme().muted_foreground)
+                                                        .child(copy.talks_heading()),
+                                                )
+                                                .children(
+                                                    results.talks.iter().take(5).enumerate().map(
+                                                        |(i, talk)| {
+                                                            let t = talk.clone();
+                                                            let is_sel = selected_idx
+                                                                == t_count + c_count + i;
+                                                            let app_play = app_entity.clone();
+                                                            h_flex()
+                                                                .id(SharedString::from(format!(
+                                                                    "cmd-talk-{}",
+                                                                    t.id
+                                                                )))
+                                                                .w_full()
+                                                                .px_2p5()
+                                                                .py_1p5()
+                                                                .gap_2()
+                                                                .items_center()
+                                                                .rounded(px(8.))
+                                                                .cursor_pointer()
+                                                                .map(|el| {
+                                                                    if is_sel {
+                                                                        el.bg(bagan.lacquer)
+                                                                            .text_color(
+                                                                                bagan.on_lacquer,
+                                                                            )
+                                                                    } else {
+                                                                        el.hover(|s| {
+                                                                            s.bg(cx
+                                                                                .theme()
+                                                                                .list_hover)
+                                                                        })
+                                                                    }
+                                                                })
+                                                                .on_click(move |_, window, cx| {
+                                                                    app_play.update(cx, |a, cx| {
+                                                                        a.play_talk(
+                                                                            t.clone(),
+                                                                            window,
+                                                                            cx,
+                                                                        )
+                                                                    });
+                                                                    window.close_dialog(cx);
+                                                                })
+                                                                .child(
+                                                                    svg_icon("icons/play.svg")
+                                                                        .size(px(14.)),
+                                                                )
+                                                                .child(
+                                                                    v_flex()
+                                                                        .flex_1()
+                                                                        .min_w_0()
+                                                                        .child(
+                                                                            div()
+                                                                                .text_sm()
+                                                                                .truncate()
+                                                                                .child(
+                                                                                    talk.title
+                                                                                        .clone(),
+                                                                                ),
+                                                                        )
+                                                                        .child(
+                                                                            div()
+                                                                                .text_xs()
+                                                                                .text_color(
+                                                                                    if is_sel {
+                                                                                        bagan.on_lacquer.opacity(0.8)
+                                                                                    } else {
+                                                                                        cx.theme().muted_foreground
+                                                                                    },
+                                                                                )
+                                                                                .truncate()
+                                                                                .child(
+                                                                                    talk.teacher_name
+                                                                                        .clone(),
+                                                                                ),
+                                                                        ),
+                                                                )
+                                                        },
+                                                    ),
+                                                ),
+                                        )
+                                    }),
+                            ),
                     )
                 }),
         )

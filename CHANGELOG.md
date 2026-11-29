@@ -4,6 +4,22 @@ All notable changes to this project are documented here.
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-11-30
+
+### Added
+
+- Rebuilt Dhamma Echo on **GPUI Kit 0.11** (`gpui-kit 0.11.0`) with the **Bagan Manuscript** (Monastic Lacquer & Raw Cotton) design system.
+- Added native `TitleBar`, async background catalogue search, language filters, buffering and retry player controls, and an expanded headless UI test suite.
+
+### Changed
+
+- Simplified the interface to English UI copy and aligned talk row columns across library and teacher views.
+- Refreshed README screenshots and catalogue counts.
+
+### Fixed
+
+- Silenced ICU4X Myanmar stderr spam, fixed viewport scrolling, and polished Bagan Manuscript UI layout and contrast.
+
 ## [0.6.2] - 2026-11-24
 
 ### Added

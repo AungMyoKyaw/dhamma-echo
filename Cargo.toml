@@ -36,3 +36,6 @@ dhamma-i18n = { path = "crates/i18n" }
 dhamma-library-state = { path = "crates/library_state" }
 dhamma-playback = { path = "crates/playback" }
 dhamma-theme = { path = "crates/theme" }
+
+[profile.dev.package."*"]
+opt-level = 2

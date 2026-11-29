@@ -206,6 +206,22 @@ pub fn render_explore(app: &DhammaApp, cx: &mut Context<DhammaApp>) -> impl Into
                                 "explore-virtual-list",
                                 item_sizes,
                                 move |view, range, _window, cx| {
+                                    if range.end + 8 >= total_len
+                                        && (total_len as i64) < view.explore_total
+                                        && !view.explore_loading
+                                    {
+                                        cx.spawn(async move |this, cx| {
+                                            let _ = this.update(cx, |app, cx| {
+                                                if (app.explore_items.len() as i64)
+                                                    < app.explore_total
+                                                    && !app.explore_loading
+                                                {
+                                                    app.refresh_explore(true, cx);
+                                                }
+                                            });
+                                        })
+                                        .detach();
+                                    }
                                     range
                                         .filter_map(|idx| {
                                             let talk = view.explore_items.get(idx)?.clone();
