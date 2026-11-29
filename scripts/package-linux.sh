@@ -9,7 +9,7 @@ ARCH="$(uname -m)"
 PKG_ROOT="$DIST_DIR/dhamma-echo_${VERSION}_${ARCH}"
 TARBALL="$DIST_DIR/Dhamma.Echo_${VERSION}_${ARCH}.tar.gz"
 
-cargo build --release --locked --manifest-path "$ROOT_DIR/Cargo.toml"
+cargo build --release --locked -p dhamma-echo-native --manifest-path "$ROOT_DIR/Cargo.toml"
 
 rm -rf "$PKG_ROOT" "$TARBALL"
 mkdir -p "$PKG_ROOT/bin" "$PKG_ROOT/share/dhamma-echo" "$PKG_ROOT/share/applications" "$PKG_ROOT/share/icons/hicolor/128x128/apps"

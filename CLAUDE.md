@@ -2,36 +2,33 @@
 
 ## Product
 
-**Dhamma Echo** is a cross-platform native desktop library and player for Myanmar Dhamma talks, built in pure Rust with GPUI (`gpui 0.2.2`) for macOS, Linux, and Windows.
+**Dhamma Echo** is a cross-platform native desktop library and player for Myanmar Dhamma talks, built in pure Rust with **GPUI Kit (`gpui-kit 0.11.0` / `gpui-pre 0.3.14`)** for macOS, Linux, and Windows using the **Bagan Manuscript (Monastic Lacquer & Raw Cotton)** design system.
 
 ## Commands
 
 | Task | Command |
 |---|---|
-| Run app | `make dev` (`cargo run --locked`) |
-| Full verify | `make verify` (`cargo fmt -- --check`, `cargo clippy --locked --all-targets -- -D warnings`, `cargo test --locked`) |
-| Build release | `make build` (`cargo build --release --locked`) |
+| Run app | `make dev` (`cargo run --locked -p dhamma-echo-native`) |
+| Full verify | `make verify` (`cargo fmt --all -- --check`, `cargo clippy --workspace --locked --all-targets -- -D warnings`, `cargo test --workspace --locked`, `--self-test`) |
+| Build release | `make build` (`cargo build --release --locked -p dhamma-echo-native`) |
 | Package macOS | `make package-macos` (`bash scripts/package-macos.sh`) |
 | Package Linux | `make package-linux` (`bash scripts/package-linux.sh`) |
 | Package Windows | `pwsh -File scripts/package-windows.ps1` |
-| Self-test | `cargo run --release --locked -- --self-test` |
+| Self-test | `cargo run --locked -p dhamma-echo-native -- --self-test` |
 
-## Architecture
+## Workspace Architecture
 
-- `Cargo.toml` / `Cargo.lock` — pure-Rust GPUI 0.2.2 desktop app (`dhamma-echo-native`). Keep `Cargo.lock` authoritative and always pass `--locked`.
-- `resources/dhamma.db` — bundled read-only SQLite catalogue (tracked via Git LFS, opened with `PRAGMA query_only = true` and parameterized queries).
-- `src/library.rs` — read-only SQLite queries (`search_audio`, `search_collections`, `get_collection`, `get_teacher`, `teachers`, `categories`, `get_track`, `get_tracks_by_ids`), natural sorting, and `dhammadownload.com` MP3/MP4 URL candidates.
-- `src/state.rs` — per-user SQLite state (`state.sqlite`: favorites, history, per-talk resume, downloads, queue, settings, UI state) plus WAL-safe read-only one-time migration from legacy Tauri `user.db`, WebKit `localstorage.sqlite3`, and `favorite-*.mp3` files.
-- `src/playback/` — native playback backends:
-  - `macos.rs`: AVFoundation + `AVPlayerItemVideoOutput` (`420f` `CVPixelBuffer` -> `gpui::surface`).
-  - `portable.rs`: Windows & Linux pure-Rust `rodio` + `symphonia-mp3` audio, plus `ffmpeg`-backed BGRA `gpui::RenderImage` + streaming `s16le` PCM video.
-- `src/downloads.rs` — HTTPS MP3 downloader restricted to approved `dhammadownload.com` hosts, atomic rename, and safe file removal.
-- `src/platform.rs` — platform-native data dirs, migration sources, bundled catalogue discovery, and shortcut modifier labels.
-- `src/views.rs`, `src/main.rs`, `src/input.rs`, `src/assets.rs`, `src/i18n.rs`, `src/normalize.rs` — GPUI UI shell, 8 routes, English/Myanmar (`en-US` / `my-MM`) localization, and Myanmar text normalization.
+- `crates/catalogue` — strictly read-only SQLite catalogue (`resources/dhamma.db`, `PRAGMA query_only = true`), Myanmar/ASCII natural sorting, full-catalogue search, featured teachers, and HTTPS host validation.
+- `crates/library_state` — per-user `state.sqlite` (favorites, history, resume positions, queue, downloads, settings, UI state) + read-only snapshot migration from legacy Tauri `user.db`.
+- `crates/downloads` — host-allowlisted HTTPS downloader (MP3 & PDF), atomic `.part` rename, cancellation, and safe removal.
+- `crates/i18n` — bilingual `en-US` / `my-MM` typed copy, Myanmar numerals, and localized duration/byte formatting.
+- `crates/playback` — native media engine: macOS `AVFoundation` + `AVPlayerItemVideoOutput` (`CFRetained<CVBuffer>` → `gpui_kit::surface`), portable Windows/Linux `rodio` + `symphonia-mp3`.
+- `crates/theme` — Bagan Manuscript light/dark `Theme` tokens, bundled Source Serif 4 font registration, and composite `DhammaAssets` (`gpui_kit::assets::Assets` + embedded app icons/teacher portraits).
+- `crates/app` (`dhamma-echo-native`) — GPUI Kit 0.11 desktop shell (`base::Root`, `InputState`, `v_virtual_list`, `Slider`, `Sheet` queue, `Dialog` command palette & shortcuts, OS/in-app `Notification`, `#[gpui_kit::test]` headless UI suite).
 
 ## Non-Negotiable Constraints
 
 - Keep `resources/dhamma.db` strictly read-only (`PRAGMA query_only = true`); never write to it and never interpolate SQL strings.
-- Restrict all remote media/downloads to HTTPS on approved `dhammadownload.com` hosts.
-- Keep legacy Tauri migration strictly read-only via snapshot copies (never touch `user.db`, `user.db-wal`, or `user.db-shm`).
-- `Cargo.lock` is pinned for cross-platform builds (including `libc 0.2.189` / `mio 1.2.2` for Linux `xattr 0.2.3` compatibility); verify with `--locked`.
+- Restrict all remote media/downloads to HTTPS on approved hosts (`dhammadownload.com`, `www.dhammadownload.com`, `www.abhidhammafoundation.org`).
+- Keep legacy Tauri migration strictly read-only via temporary snapshot copies.
+- Commit `Cargo.lock` and verify with `--locked`.

@@ -2,27 +2,28 @@
 
 ## dev: Run Dhamma Echo in development
 dev:
-	cargo run --locked
+	cargo run --locked -p dhamma-echo-native
 
 ## build: Build the optimized release executable
 build:
-	cargo build --release --locked
+	cargo build --release --locked -p dhamma-echo-native
 
-## test: Run Rust unit tests
+## test: Run workspace unit and headless GPUI Kit UI tests
 test:
-	cargo test --locked
+	cargo test --workspace --locked
 
 ## format: Format Rust sources
 format:
-	cargo fmt
+	cargo fmt --all
 
-## lint: Run rustfmt check and clippy
+## lint: Run rustfmt check and clippy across workspace
 lint:
-	cargo fmt -- --check
-	cargo clippy --locked --all-targets -- -D warnings
+	cargo fmt --all -- --check
+	cargo clippy --workspace --locked --all-targets -- -D warnings
 
-## verify: Full verification gate (format, clippy, tests)
+## verify: Full verification gate (format, clippy, tests, self-test)
 verify: lint test
+	cargo run --locked -p dhamma-echo-native -- --self-test
 
 ## package: Package for the current Unix platform (macOS or Linux)
 package:
