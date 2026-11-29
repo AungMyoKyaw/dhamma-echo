@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-pub const TAURI_IDENTIFIER: &str = "com.aungmyokyaw.dhammaecho";
+use dhamma_library_state::{MigrationSources, TAURI_IDENTIFIER};
 
 pub fn native_data_dir() -> Result<PathBuf, String> {
     #[cfg(target_os = "macos")]
@@ -64,56 +64,42 @@ pub fn tauri_app_data_dir() -> Option<PathBuf> {
     }
 }
 
-pub fn tauri_webkit_dir() -> Option<PathBuf> {
-    #[cfg(target_os = "macos")]
-    {
-        Some(
-            PathBuf::from(std::env::var_os("HOME")?)
-                .join("Library/WebKit")
-                .join(TAURI_IDENTIFIER),
-        )
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        None
+pub fn migration_sources() -> MigrationSources {
+    MigrationSources {
+        tauri_app_data_dir: tauri_app_data_dir(),
     }
 }
 
-pub fn bundled_catalogue_candidates(exe_dir: &Path) -> Vec<PathBuf> {
-    vec![
-        exe_dir.join("../Resources/dhamma.db"),
-        exe_dir.join("resources/dhamma.db"),
-        exe_dir.join("../share/dhamma-echo/dhamma.db"),
-        exe_dir.join("dhamma.db"),
-    ]
+pub fn locate_catalogue_db() -> Option<PathBuf> {
+    if let Ok(explicit) = std::env::var("DHAMMA_ECHO_DB") {
+        let p = PathBuf::from(explicit);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    let mut candidates = Vec::new();
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        candidates.push(dir.join("../Resources/dhamma.db"));
+        candidates.push(dir.join("resources/dhamma.db"));
+        candidates.push(dir.join("../share/dhamma-echo/dhamma.db"));
+        candidates.push(dir.join("dhamma.db"));
+        candidates.push(dir.join("../../resources/dhamma.db"));
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        candidates.push(cwd.join("resources/dhamma.db"));
+    }
+    let manifest_db = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../resources/dhamma.db");
+    candidates.push(manifest_db);
+
+    candidates.into_iter().find(|p| p.is_file())
 }
 
 pub fn primary_modifier_label() -> &'static str {
     if cfg!(target_os = "macos") {
         "⌘"
     } else {
-        "Ctrl"
-    }
-}
-
-pub fn uses_overlay_titlebar() -> bool {
-    cfg!(target_os = "macos")
-}
-
-pub fn hides_on_window_close() -> bool {
-    cfg!(target_os = "macos")
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn resolves_platform_dirs_and_catalogue_candidates() {
-        let dir = native_data_dir().expect("native data dir");
-        assert!(!dir.as_os_str().is_empty());
-        let candidates = bundled_catalogue_candidates(Path::new("/opt/dhamma-echo/bin"));
-        assert!(candidates.iter().any(|p| p.ends_with("dhamma.db")));
-        assert!(!primary_modifier_label().is_empty());
+        "Ctrl+"
     }
 }

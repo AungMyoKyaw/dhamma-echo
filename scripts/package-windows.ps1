@@ -11,7 +11,7 @@ if ($CargoToml -match 'version\s*=\s*"([^"]+)"') {
 }
 
 $TargetDir = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $RootDir "target" }
-cargo build --release --locked --manifest-path (Join-Path $RootDir "Cargo.toml")
+cargo build --release --locked -p dhamma-echo-native --manifest-path (Join-Path $RootDir "Cargo.toml")
 
 $StageDir = Join-Path $DistDir "Dhamma Echo"
 $ZipPath = Join-Path $DistDir "Dhamma.Echo_${Version}_windows-x64.zip"

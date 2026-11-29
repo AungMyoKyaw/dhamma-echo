@@ -1,0 +1,17 @@
+gpui_kit::actions!(
+    dhamma_echo,
+    [
+        Quit,
+        CloseWindow,
+        TogglePlayPause,
+        SeekBack15,
+        SeekForward15,
+        NextTrack,
+        OpenCommandPalette,
+        ToggleQueue,
+        FocusSearch,
+        OpenShortcuts,
+        ToggleSidebar,
+        ToggleFullscreenVideo,
+    ]
+);

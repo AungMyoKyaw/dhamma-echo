@@ -1,0 +1,10 @@
+[package]
+name = "dhamma-downloads"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+reqwest.workspace = true
+thiserror.workspace = true
+url.workspace = true

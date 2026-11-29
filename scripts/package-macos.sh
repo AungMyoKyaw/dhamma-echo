@@ -15,7 +15,7 @@ else
 fi
 DMG_PATH="$DIST_DIR/Dhamma.Echo_${VERSION}_${ARCH_LABEL}.dmg"
 
-cargo build --release --locked --manifest-path "$ROOT_DIR/Cargo.toml"
+cargo build --release --locked -p dhamma-echo-native --manifest-path "$ROOT_DIR/Cargo.toml"
 
 rm -rf "$APP_BUNDLE" "$DMG_PATH"
 mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources"

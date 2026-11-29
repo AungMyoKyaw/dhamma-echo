@@ -1,0 +1,12 @@
+[package]
+name = "dhamma-catalogue"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+rusqlite.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+unicode-segmentation.workspace = true
+url.workspace = true
