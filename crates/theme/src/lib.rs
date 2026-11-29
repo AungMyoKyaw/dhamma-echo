@@ -54,6 +54,11 @@ pub fn register_bundled_fonts(cx: &App) {
 
 pub const DISPLAY_FONT: &str = "Source Serif 4";
 
+/// Returns true if an embedded portrait PNG exists for the given teacher ID.
+pub fn has_teacher_portrait(id: i64) -> bool {
+    EmbeddedAppAssets::get(&format!("teachers/{id}.png")).is_some()
+}
+
 /// Extra Bagan Manuscript accent tokens not represented in generic ThemeColor.
 #[derive(Debug, Clone, Copy)]
 pub struct BaganTokens {

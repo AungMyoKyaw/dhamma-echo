@@ -11,7 +11,10 @@ gpui_kit::actions!(
         ToggleQueue,
         FocusSearch,
         OpenShortcuts,
+        OpenSettings,
         ToggleSidebar,
         ToggleFullscreenVideo,
+        ExitFullscreenVideo,
+        ToggleMute,
     ]
 );

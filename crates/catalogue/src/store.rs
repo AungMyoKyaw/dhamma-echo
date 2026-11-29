@@ -275,8 +275,14 @@ impl CatalogueStore {
             .map(str::trim)
             .filter(|s| !s.is_empty())
         {
+            let lower_lang = lang.to_ascii_lowercase();
+            let normalized_lang = match lower_lang.as_str() {
+                "en" | "en-us" | "english" => "english",
+                "my" | "my-mm" | "myanmar" => "myanmar",
+                other => other,
+            };
             clauses.push("LOWER(m.language) = LOWER(?)".to_string());
-            bind_values.push(Value::Text(lang.to_string()));
+            bind_values.push(Value::Text(normalized_lang.to_string()));
         }
         if let Some(tid) = query.teacher_id {
             clauses.push("m.teacher_id = ?".to_string());

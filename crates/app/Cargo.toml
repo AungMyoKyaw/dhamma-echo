@@ -13,7 +13,9 @@ dhamma-library-state.workspace = true
 dhamma-playback.workspace = true
 dhamma-theme.workspace = true
 gpui-kit.workspace = true
+icu_provider.workspace = true
 open.workspace = true
+unicode-segmentation.workspace = true
 url.workspace = true
 
 [dev-dependencies]

@@ -15,6 +15,8 @@ pub struct Playback {
     _stream: Option<OutputStream>,
     sink: Option<Sink>,
     rate: f32,
+    volume: f32,
+    muted: bool,
     position: f64,
     duration: f64,
     requested_play: bool,
@@ -37,6 +39,8 @@ impl Playback {
             _stream: Some(stream),
             sink: Some(sink),
             rate: rate.clamp(0.75, 2.0),
+            volume: 1.0,
+            muted: false,
             position: position.max(0.0),
             duration: 0.0,
             requested_play: false,
@@ -64,6 +68,8 @@ impl Playback {
             _stream: Some(stream),
             sink: Some(sink),
             rate: rate.clamp(0.75, 2.0),
+            volume: 1.0,
+            muted: false,
             position: position.max(0.0),
             duration,
             requested_play: false,
@@ -94,6 +100,20 @@ impl Playback {
         self.rate = rate.clamp(0.75, 2.0);
         if let Some(sink) = &self.sink {
             sink.set_speed(self.rate);
+        }
+    }
+
+    pub fn set_volume(&mut self, volume: f32) {
+        self.volume = volume.clamp(0.0, 1.0);
+        if let Some(sink) = &self.sink {
+            sink.set_volume(if self.muted { 0.0 } else { self.volume });
+        }
+    }
+
+    pub fn set_muted(&mut self, muted: bool) {
+        self.muted = muted;
+        if let Some(sink) = &self.sink {
+            sink.set_volume(if self.muted { 0.0 } else { self.volume });
         }
     }
 

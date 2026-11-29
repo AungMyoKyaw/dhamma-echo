@@ -25,6 +25,8 @@ pub struct Playback {
     is_local: bool,
     is_video: bool,
     rate: f32,
+    volume: f32,
+    muted: bool,
     pending_seek: Option<f64>,
     requested_play: bool,
     emitted_end: bool,
@@ -74,6 +76,8 @@ impl Playback {
             is_local,
             is_video,
             rate: rate.clamp(0.75, 2.0),
+            volume: 1.0,
+            muted: false,
             pending_seek: (position > 0.0).then_some(position),
             requested_play: false,
             emitted_end: false,
@@ -108,6 +112,16 @@ impl Playback {
         if self.requested_play && self.pending_seek.is_none() {
             unsafe { self.player.setRate(self.rate) };
         }
+    }
+
+    pub fn set_volume(&mut self, volume: f32) {
+        self.volume = volume.clamp(0.0, 1.0);
+        unsafe { self.player.setVolume(self.volume) };
+    }
+
+    pub fn set_muted(&mut self, muted: bool) {
+        self.muted = muted;
+        unsafe { self.player.setMuted(self.muted) };
     }
 
     pub fn seek(&mut self, position: f64) {

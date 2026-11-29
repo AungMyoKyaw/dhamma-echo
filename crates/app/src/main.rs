@@ -56,11 +56,17 @@ fn main() {
                 KeyBinding::new("ctrl-f", FocusSearch, Some("DhammaEcho")),
                 KeyBinding::new("cmd-b", ToggleSidebar, Some("DhammaEcho")),
                 KeyBinding::new("ctrl-b", ToggleSidebar, Some("DhammaEcho")),
+                KeyBinding::new("cmd-,", OpenSettings, Some("DhammaEcho")),
+                KeyBinding::new("ctrl-,", OpenSettings, Some("DhammaEcho")),
                 KeyBinding::new("cmd-shift-q", ToggleQueue, Some("DhammaEcho")),
                 KeyBinding::new("space", TogglePlayPause, Some("DhammaEcho")),
                 KeyBinding::new("j", SeekBack15, Some("DhammaEcho")),
                 KeyBinding::new("l", SeekForward15, Some("DhammaEcho")),
+                KeyBinding::new("left", SeekBack15, Some("DhammaEcho")),
+                KeyBinding::new("right", SeekForward15, Some("DhammaEcho")),
                 KeyBinding::new("n", NextTrack, Some("DhammaEcho")),
+                KeyBinding::new("m", ToggleMute, Some("DhammaEcho")),
+                KeyBinding::new("escape", ExitFullscreenVideo, Some("DhammaEcho")),
                 KeyBinding::new("?", OpenShortcuts, Some("DhammaEcho")),
             ]);
 
@@ -180,11 +186,97 @@ mod tests {
 
         app.read_with(cx, |a, _| {
             assert_eq!(a.explore_kind, dhamma_catalogue::MediaKind::Ebook);
-            assert_eq!(a.explore_language.as_deref(), Some("en"));
+            assert_eq!(a.explore_language.as_deref(), Some("english"));
             assert_eq!(
                 a.settings.theme,
                 dhamma_library_state::ThemePreference::Light
             );
+        });
+    }
+
+    #[gpui_kit::test]
+    fn opens_command_palette_queue_and_shortcuts_without_panicking(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (window, _app) = cx.update(|cx| {
+            let bounds = Bounds {
+                origin: Point::default(),
+                size: size(px(1080.), px(720.)),
+            };
+            gpui_kit::open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    ..Default::default()
+                },
+                cx,
+                |window, cx| {
+                    let temp = std::env::temp_dir()
+                        .join(format!("dhamma-echo-overlay-test-{}", std::process::id()));
+                    let _ = std::fs::remove_dir_all(&temp);
+                    cx.new(|cx| DhammaApp::new_with_data_dir(temp, window, cx))
+                },
+            )
+            .expect("open test window")
+        });
+
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.click("sidebar-quick-jump", cx);
+            window.render_frame(cx);
+            window.click("player-queue-btn", cx);
+            window.render_frame(cx);
+            window.click("titlebar-shortcuts", cx);
+            window.render_frame(cx);
+        })
+        .expect("open overlays without re-entrant read panic");
+    }
+
+    #[gpui_kit::test]
+    fn verifies_repeat_mute_and_explore_clear_filters(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (window, app) = cx.update(|cx| {
+            let bounds = Bounds {
+                origin: Point::default(),
+                size: size(px(1080.), px(720.)),
+            };
+            gpui_kit::open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    ..Default::default()
+                },
+                cx,
+                |window, cx| {
+                    let temp = std::env::temp_dir()
+                        .join(format!("dhamma-echo-ux-test-{}", std::process::id()));
+                    let _ = std::fs::remove_dir_all(&temp);
+                    cx.new(|cx| DhammaApp::new_with_data_dir(temp, window, cx))
+                },
+            )
+            .expect("open test window")
+        });
+
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.click("player-repeat", cx);
+            window.render_frame(cx);
+            window.click("nav-explore", cx);
+            window.render_frame(cx);
+            window.click("explore-filter-video", cx);
+            window.render_frame(cx);
+            window.click("explore-lang-en", cx);
+            window.render_frame(cx);
+            window.click("explore-clear-all", cx);
+            window.render_frame(cx);
+        })
+        .expect("exercise repeat and clear filters");
+
+        app.read_with(cx, |a, _| {
+            assert_eq!(
+                a.settings.repeat_mode,
+                dhamma_library_state::RepeatMode::One
+            );
+            assert_eq!(a.explore_kind, dhamma_catalogue::MediaKind::All);
+            assert_eq!(a.explore_language, None);
+            assert!(dhamma_theme::has_teacher_portrait(16));
         });
     }
 }

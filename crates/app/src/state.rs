@@ -1,5 +1,6 @@
 use std::{
     collections::{HashMap, HashSet},
+    fs,
     path::PathBuf,
     rc::Rc,
     time::{Duration, Instant},
@@ -11,7 +12,9 @@ use dhamma_catalogue::{
 };
 use dhamma_downloads::{DownloadManager, DownloadStatus, remove_downloaded_file};
 use dhamma_i18n::{Copy as UiCopy, Locale};
-use dhamma_library_state::{HistoryEntry, SettingsState, ThemePreference, UiState, UserStateStore};
+use dhamma_library_state::{
+    HistoryEntry, RepeatMode, SettingsState, ThemePreference, UiState, UserStateStore,
+};
 use dhamma_playback::{Playback, PlaybackEvent, VideoFrame};
 use dhamma_theme::{BaganTokens, apply_bagan_theme};
 use gpui_kit::base::VirtualListScrollHandle;
@@ -27,6 +30,29 @@ use crate::{
     platform::{locate_catalogue_db, migration_sources, native_data_dir},
     routes::Route,
 };
+
+const SEARCH_DEBOUNCE_MS: u64 = 150;
+const TALK_ROW_HEIGHT_PX: f32 = 62.0;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SleepTimer {
+    #[default]
+    Off,
+    Until(Instant),
+    EndOfTalk,
+}
+
+impl SleepTimer {
+    pub fn remaining_minutes(&self) -> Option<u32> {
+        match self {
+            Self::Until(deadline) => {
+                let rem = deadline.saturating_duration_since(Instant::now());
+                Some(rem.as_secs().div_ceil(60).max(1) as u32)
+            }
+            _ => None,
+        }
+    }
+}
 
 pub struct DhammaApp {
     pub catalogue_path: Option<PathBuf>,
@@ -46,25 +72,36 @@ pub struct DhammaApp {
     pub summary: CatalogueSummary,
     pub featured_teachers: Vec<Teacher>,
     pub teachers: Vec<Teacher>,
+    pub teachers_visible: usize,
     pub collections: Vec<Collection>,
+    pub collections_limit: i64,
     pub active_teacher: Option<TeacherDetail>,
     pub active_collection: Option<CollectionDetail>,
+    pub detail_loading: bool,
 
     // Explore state
     pub explore_kind: MediaKind,
     pub explore_language: Option<String>,
+    pub explore_teacher_id: Option<i64>,
+    pub explore_teacher_name: Option<String>,
     pub explore_items: Vec<Talk>,
     pub explore_item_sizes: Rc<Vec<gpui_kit::Size<gpui_kit::Pixels>>>,
     pub explore_total: i64,
     pub explore_loading: bool,
     explore_gen: u64,
+    teachers_gen: u64,
+    collections_gen: u64,
+    detail_gen: u64,
     command_gen: u64,
     pub explore_scroll: VirtualListScrollHandle,
+    pub collection_detail_scroll: VirtualListScrollHandle,
+    pub collection_detail_item_sizes: Rc<Vec<gpui_kit::Size<gpui_kit::Pixels>>>,
     pub explore_input: Entity<InputState>,
     pub teachers_input: Entity<InputState>,
     pub collections_input: Entity<InputState>,
     pub command_input: Entity<InputState>,
     pub command_results: QuickSearchResults,
+    pub command_selected_idx: usize,
 
     // User library state
     pub favorites: HashSet<i64>,
@@ -74,6 +111,11 @@ pub struct DhammaApp {
     pub resume_map: HashMap<i64, (f64, f64)>,
     pub queue_ids: Vec<i64>,
     pub queue_talks: Vec<Talk>,
+    pub last_cleared_queue: Vec<i64>,
+    pub downloaded_talks: Vec<Talk>,
+    pub active_download_talks: HashMap<i64, Talk>,
+    pub confirm_delete_download_id: Option<i64>,
+    pub confirm_clear_history: bool,
 
     // Playback state
     pub current_talk: Option<Talk>,
@@ -84,9 +126,12 @@ pub struct DhammaApp {
     pub duration: f64,
     pub playback_error: Option<String>,
     pub video_fullscreen: bool,
+    pub video_minimized: bool,
     pub latest_video_frame: Option<VideoFrame>,
     pub scrubber: Entity<SliderState>,
+    pub volume_slider: Entity<SliderState>,
     pub is_scrubbing: bool,
+    pub sleep_timer: SleepTimer,
     last_resume_save: Instant,
 
     pub focus_handle: FocusHandle,
@@ -160,70 +205,101 @@ impl DhammaApp {
 
         let explore_input =
             cx.new(|cx| InputState::new(window, cx).placeholder(copy.search_placeholder()));
-        let teachers_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder(copy.pick("Filter teachers…", "ဆရာတော် ရှာဖွေရန်…"))
-        });
+        let teachers_input = cx
+            .new(|cx| InputState::new(window, cx).placeholder(copy.filter_teachers_placeholder()));
         let collections_input = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder(copy.pick("Filter collections…", "စုစည်းမှု ရှာဖွေရန်…"))
+            InputState::new(window, cx).placeholder(copy.filter_collections_placeholder())
         });
-        let command_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder(copy.pick(
-                "Jump to teacher, collection, or talk…",
-                "ဆရာတော်၊ စုစည်းမှု၊ တရားတော် အမြန်ရှာရန်…",
-            ))
-        });
+        let command_input = cx
+            .new(|cx| InputState::new(window, cx).placeholder(copy.command_palette_placeholder()));
 
         let scrubber = cx.new(|_| SliderState::new().min(0.0).max(1000.0).step(1.0));
+        let initial_vol = (settings.volume * 100.0).round();
+        let volume_slider = cx.new(|_| {
+            SliderState::new()
+                .min(0.0)
+                .max(100.0)
+                .step(1.0)
+                .default_value(initial_vol)
+        });
 
         let mut subscriptions = Vec::new();
         subscriptions.push(
-            cx.subscribe_in(&explore_input, window, |this, _, event, _, cx| {
-                if matches!(event, InputEvent::Change | InputEvent::PressEnter { .. }) {
-                    this.refresh_explore(false, cx);
-                }
-            }),
+            cx.subscribe_in(
+                &explore_input,
+                window,
+                |this, _, event, _, cx| match event {
+                    InputEvent::Change => this.refresh_explore_debounced(cx),
+                    InputEvent::PressEnter { .. } => this.refresh_explore(false, cx),
+                    _ => {}
+                },
+            ),
         );
         subscriptions.push(
-            cx.subscribe_in(&teachers_input, window, |this, _, event, _, cx| {
-                if matches!(event, InputEvent::Change) {
-                    this.refresh_teachers(cx);
-                }
-            }),
+            cx.subscribe_in(
+                &teachers_input,
+                window,
+                |this, _, event, _, cx| match event {
+                    InputEvent::Change => this.refresh_teachers_debounced(cx),
+                    InputEvent::PressEnter { .. } => this.refresh_teachers(cx),
+                    _ => {}
+                },
+            ),
         );
         subscriptions.push(
-            cx.subscribe_in(&collections_input, window, |this, _, event, _, cx| {
-                if matches!(event, InputEvent::Change) {
-                    this.refresh_collections(cx);
-                }
-            }),
+            cx.subscribe_in(
+                &collections_input,
+                window,
+                |this, _, event, _, cx| match event {
+                    InputEvent::Change => this.refresh_collections_debounced(cx),
+                    InputEvent::PressEnter { .. } => this.refresh_collections(cx),
+                    _ => {}
+                },
+            ),
         );
+        subscriptions.push(cx.subscribe_in(
+            &command_input,
+            window,
+            |this, _, event, window, cx| match event {
+                InputEvent::Change => this.refresh_command_search_debounced(cx),
+                InputEvent::PressEnter { .. } if this.activate_command_selection(window, cx) => {
+                    window.close_dialog(cx);
+                }
+                _ => {}
+            },
+        ));
         subscriptions.push(
-            cx.subscribe_in(&command_input, window, |this, _, event, _, cx| {
-                if matches!(event, InputEvent::Change) {
-                    this.refresh_command_search(cx);
-                }
-            }),
-        );
-        subscriptions.push(cx.subscribe_in(&scrubber, window, |this, _, event, _, cx| {
-            let dur = this.duration.max(0.0);
-            match event {
-                SliderEvent::Change(val) => {
-                    this.is_scrubbing = true;
-                    if dur > 0.0 {
-                        this.position = (val.end() as f64 / 1000.0) * dur;
+            cx.subscribe_in(&scrubber, window, |this, _, event, window, cx| {
+                let dur = this.duration.max(0.0);
+                match event {
+                    SliderEvent::Change(val) => {
+                        this.is_scrubbing = true;
+                        if dur > 0.0 {
+                            this.position = (val.end() as f64 / 1000.0) * dur;
+                        }
+                        cx.notify();
                     }
-                    cx.notify();
-                }
-                SliderEvent::Release(val) => {
-                    this.is_scrubbing = false;
-                    if dur > 0.0 {
-                        let target = (val.end() as f64 / 1000.0) * dur;
-                        this.seek_to(target, cx);
+                    SliderEvent::Release(val) => {
+                        this.is_scrubbing = false;
+                        if dur > 0.0 {
+                            let target = (val.end() as f64 / 1000.0) * dur;
+                            this.seek_to(target, Some(window), cx);
+                        }
                     }
                 }
-            }
-        }));
+            }),
+        );
+        subscriptions.push(
+            cx.subscribe_in(
+                &volume_slider,
+                window,
+                |this, _, event, _, cx| match event {
+                    SliderEvent::Change(val) | SliderEvent::Release(val) => {
+                        this.set_volume(val.end() / 100.0, cx);
+                    }
+                },
+            ),
+        );
 
         subscriptions.push(cx.observe_window_appearance(window, |this, window, cx| {
             if this.settings.theme == ThemePreference::System {
@@ -247,23 +323,34 @@ impl DhammaApp {
             summary: CatalogueSummary::default(),
             featured_teachers: Vec::new(),
             teachers: Vec::new(),
+            teachers_visible: 80,
             collections: Vec::new(),
+            collections_limit: 120,
             active_teacher: None,
             active_collection: None,
+            detail_loading: false,
             explore_kind: MediaKind::All,
             explore_language: None,
+            explore_teacher_id: None,
+            explore_teacher_name: None,
             explore_items: Vec::new(),
             explore_item_sizes: Rc::new(Vec::new()),
             explore_total: 0,
             explore_loading: false,
             explore_gen: 0,
+            teachers_gen: 0,
+            collections_gen: 0,
+            detail_gen: 0,
             command_gen: 0,
             explore_scroll: VirtualListScrollHandle::new(),
+            collection_detail_scroll: VirtualListScrollHandle::new(),
+            collection_detail_item_sizes: Rc::new(Vec::new()),
             explore_input,
             teachers_input,
             collections_input,
             command_input,
             command_results: QuickSearchResults::default(),
+            command_selected_idx: 0,
             favorites,
             favorite_talks: Vec::new(),
             history,
@@ -271,6 +358,11 @@ impl DhammaApp {
             resume_map,
             queue_ids,
             queue_talks: Vec::new(),
+            last_cleared_queue: Vec::new(),
+            downloaded_talks: Vec::new(),
+            active_download_talks: HashMap::new(),
+            confirm_delete_download_id: None,
+            confirm_clear_history: false,
             current_talk: None,
             playback: None,
             is_playing: false,
@@ -279,9 +371,12 @@ impl DhammaApp {
             duration: 0.0,
             playback_error: None,
             video_fullscreen: false,
+            video_minimized: false,
             latest_video_frame: None,
             scrubber,
+            volume_slider,
             is_scrubbing: false,
+            sleep_timer: SleepTimer::Off,
             last_resume_save: Instant::now(),
             focus_handle: cx.focus_handle(),
             startup_error,
@@ -290,6 +385,7 @@ impl DhammaApp {
 
         app.apply_theme_preference(Some(window), cx);
         app.load_initial_catalogue_data(cx);
+        app.sync_scrubber(window, cx);
         app.start_poll_loop(window, cx);
         app
     }
@@ -313,7 +409,7 @@ impl DhammaApp {
             if let Ok(t) = cat.teachers(None) {
                 self.teachers = t;
             }
-            if let Ok(c) = cat.collections(None, 120, 0) {
+            if let Ok(c) = cat.collections(None, self.collections_limit, 0) {
                 self.collections = c;
             }
             if let Ok(page) = cat.search_media(&SearchQuery {
@@ -361,6 +457,22 @@ impl DhammaApp {
     fn poll_background(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let mut dirty = false;
 
+        // Check countdown sleep timer
+        if let SleepTimer::Until(deadline) = self.sleep_timer
+            && Instant::now() >= deadline
+        {
+            self.sleep_timer = SleepTimer::Off;
+            if let Some(pb) = self.playback.as_mut() {
+                pb.pause();
+            }
+            self.is_playing = false;
+            if let Some(t) = &self.current_talk {
+                self.save_resume(t.id, self.position, self.duration);
+            }
+            window.push_notification(Notification::info(self.copy().sleep_paused_notif()), cx);
+            dirty = true;
+        }
+
         if let Some(pb) = self.playback.as_mut() {
             let events = pb.poll();
             let new_frame = pb.latest_video_frame();
@@ -404,10 +516,40 @@ impl DhammaApp {
                     PlaybackEvent::Ended => {
                         self.is_playing = false;
                         self.is_buffering = false;
-                        if let Some(talk) = &self.current_talk {
+                        let finished_talk = self.current_talk.clone();
+                        if let Some(talk) = &finished_talk {
                             self.save_resume(talk.id, 0.0, self.duration);
                         }
-                        self.play_next_in_queue(window, cx);
+                        if self.sleep_timer == SleepTimer::EndOfTalk {
+                            self.sleep_timer = SleepTimer::Off;
+                            window.push_notification(
+                                Notification::info(self.copy().sleep_paused_notif()),
+                                cx,
+                            );
+                        } else {
+                            match self.settings.repeat_mode {
+                                RepeatMode::One => {
+                                    if let Some(talk) = finished_talk {
+                                        self.play_talk(talk, window, cx);
+                                    }
+                                }
+                                RepeatMode::All => {
+                                    if self.queue_ids.is_empty() {
+                                        if let Some(talk) = finished_talk {
+                                            self.play_talk(talk, window, cx);
+                                        }
+                                    } else {
+                                        if let Some(talk) = finished_talk {
+                                            self.queue_ids.push(talk.id);
+                                        }
+                                        self.play_next_in_queue(window, cx);
+                                    }
+                                }
+                                RepeatMode::Off => {
+                                    self.play_next_in_queue(window, cx);
+                                }
+                            }
+                        }
                         dirty = true;
                     }
                     PlaybackEvent::Failed(msg) => {
@@ -431,16 +573,16 @@ impl DhammaApp {
                         let _ = store.record_download(*talk_id, path);
                     }
                     self.downloaded_files.insert(*talk_id, path.clone());
+                    self.active_download_talks.remove(talk_id);
+                    self.refresh_user_talk_lists();
                     let title = self
                         .catalogue
                         .as_ref()
                         .and_then(|c| c.get_talk(*talk_id).ok().flatten())
                         .map(|t| t.title)
                         .unwrap_or_else(|| format!("Talk #{talk_id}"));
-                    window.push_notification(
-                        Notification::success(format!("Downloaded: {title}")),
-                        cx,
-                    );
+                    let msg = self.copy().notif_downloaded(&title);
+                    window.push_notification(Notification::success(msg), cx);
                 }
             }
             self.download_jobs = snap;
@@ -459,24 +601,9 @@ impl DhammaApp {
                 self.route_history.remove(0);
             }
             self.route = target;
-            match target {
-                Route::TeacherDetail(id) => {
-                    self.active_teacher = self
-                        .catalogue
-                        .as_ref()
-                        .and_then(|c| c.teacher_detail(id).ok().flatten());
-                }
-                Route::CollectionDetail(id) => {
-                    self.active_collection = self
-                        .catalogue
-                        .as_ref()
-                        .and_then(|c| c.collection_detail(id).ok().flatten());
-                }
-                Route::Library(_) => {
-                    self.refresh_user_talk_lists();
-                }
-                _ => {}
-            }
+            self.confirm_delete_download_id = None;
+            self.confirm_clear_history = false;
+            self.load_route_data(target, cx);
             cx.notify();
         }
     }
@@ -484,16 +611,125 @@ impl DhammaApp {
     pub fn navigate_back(&mut self, cx: &mut Context<Self>) {
         if let Some(prev) = self.route_history.pop() {
             self.route = prev;
+            self.confirm_delete_download_id = None;
+            self.confirm_clear_history = false;
+            self.load_route_data(prev, cx);
             cx.notify();
         }
     }
 
+    fn load_route_data(&mut self, target: Route, cx: &mut Context<Self>) {
+        match target {
+            Route::TeacherDetail(id) => {
+                if self.active_teacher.as_ref().map(|t| t.id) == Some(id) {
+                    self.detail_loading = false;
+                    return;
+                }
+                self.active_teacher = None;
+                self.detail_loading = true;
+                self.detail_gen = self.detail_gen.wrapping_add(1);
+                let gen_id = self.detail_gen;
+                if let Some(db_path) = self.catalogue_path.clone() {
+                    let task = cx.background_executor().spawn(async move {
+                        CatalogueStore::open(&db_path)
+                            .and_then(|store| store.teacher_detail(id))
+                            .ok()
+                            .flatten()
+                    });
+                    cx.spawn(async move |this, cx| {
+                        let detail = task.await;
+                        let _ = this.update(cx, |app, cx| {
+                            if app.detail_gen == gen_id {
+                                app.active_teacher = detail;
+                                app.detail_loading = false;
+                                cx.notify();
+                            }
+                        });
+                    })
+                    .detach();
+                } else {
+                    self.detail_loading = false;
+                }
+            }
+            Route::CollectionDetail(id) => {
+                if self.active_collection.as_ref().map(|c| c.id) == Some(id) {
+                    self.detail_loading = false;
+                    return;
+                }
+                self.active_collection = None;
+                self.detail_loading = true;
+                self.detail_gen = self.detail_gen.wrapping_add(1);
+                let gen_id = self.detail_gen;
+                if let Some(db_path) = self.catalogue_path.clone() {
+                    let task = cx.background_executor().spawn(async move {
+                        CatalogueStore::open(&db_path)
+                            .and_then(|store| store.collection_detail(id))
+                            .ok()
+                            .flatten()
+                    });
+                    cx.spawn(async move |this, cx| {
+                        let detail = task.await;
+                        let _ = this.update(cx, |app, cx| {
+                            if app.detail_gen == gen_id {
+                                app.collection_detail_item_sizes = Rc::new(
+                                    detail
+                                        .as_ref()
+                                        .map(|d| {
+                                            vec![
+                                                gpui_kit::size(
+                                                    gpui_kit::px(0.),
+                                                    gpui_kit::px(TALK_ROW_HEIGHT_PX),
+                                                );
+                                                d.tracks.len()
+                                            ]
+                                        })
+                                        .unwrap_or_default(),
+                                );
+                                app.active_collection = detail;
+                                app.detail_loading = false;
+                                cx.notify();
+                            }
+                        });
+                    })
+                    .detach();
+                } else {
+                    self.detail_loading = false;
+                }
+            }
+            Route::Library(_) => {
+                self.detail_loading = false;
+                self.refresh_user_talk_lists();
+            }
+            _ => {
+                self.detail_loading = false;
+            }
+        }
+    }
+
     fn rebuild_explore_sizes(&mut self) {
-        self.explore_item_sizes =
-            Rc::new(vec![
-                gpui_kit::size(gpui_kit::px(1200.), gpui_kit::px(64.));
-                self.explore_items.len()
-            ]);
+        self.explore_item_sizes = Rc::new(vec![
+            gpui_kit::size(
+                gpui_kit::px(0.),
+                gpui_kit::px(TALK_ROW_HEIGHT_PX)
+            );
+            self.explore_items.len()
+        ]);
+    }
+
+    pub fn refresh_explore_debounced(&mut self, cx: &mut Context<Self>) {
+        self.explore_gen = self.explore_gen.wrapping_add(1);
+        let gen_id = self.explore_gen;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(SEARCH_DEBOUNCE_MS))
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                if app.explore_gen == gen_id {
+                    app.refresh_explore(false, cx);
+                }
+            });
+        })
+        .detach();
     }
 
     pub fn refresh_explore(&mut self, append: bool, cx: &mut Context<Self>) {
@@ -501,6 +737,7 @@ impl DhammaApp {
             text: self.explore_input.read(cx).value().to_string(),
             kind: self.explore_kind,
             language: self.explore_language.clone(),
+            teacher_id: self.explore_teacher_id,
             limit: self.settings.browse_limit,
             offset: if append {
                 self.explore_items.len() as i64
@@ -560,35 +797,205 @@ impl DhammaApp {
         }
     }
 
+    pub fn open_teacher_in_explore(
+        &mut self,
+        teacher_id: i64,
+        teacher_name: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.explore_teacher_id = Some(teacher_id);
+        self.explore_teacher_name = Some(teacher_name);
+        self.explore_kind = MediaKind::All;
+        self.explore_language = None;
+        self.explore_input
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        self.navigate(Route::Explore, cx);
+        self.refresh_explore(false, cx);
+    }
+
+    pub fn clear_explore_teacher(&mut self, cx: &mut Context<Self>) {
+        self.explore_teacher_id = None;
+        self.explore_teacher_name = None;
+        self.refresh_explore(false, cx);
+    }
+
+    pub fn clear_explore_filters(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.explore_kind = MediaKind::All;
+        self.explore_language = None;
+        self.explore_teacher_id = None;
+        self.explore_teacher_name = None;
+        self.explore_input
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        self.refresh_explore(false, cx);
+    }
+
+    pub fn has_active_explore_filters(&self, cx: &App) -> bool {
+        !self.explore_input.read(cx).value().trim().is_empty()
+            || self.explore_kind != MediaKind::All
+            || self.explore_language.is_some()
+            || self.explore_teacher_id.is_some()
+    }
+
     pub fn retry_playback(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(talk) = self.current_talk.clone() {
             self.play_talk(talk, window, cx);
         }
     }
 
-    pub fn refresh_teachers(&mut self, cx: &mut Context<Self>) {
-        let query = self.teachers_input.read(cx).value().to_string();
-        if let Some(cat) = &self.catalogue
-            && let Ok(list) = cat.teachers((!query.trim().is_empty()).then_some(query.as_str()))
-        {
-            self.teachers = list;
+    pub fn dismiss_playback_error(&mut self, cx: &mut Context<Self>) {
+        self.playback_error = None;
+        cx.notify();
+    }
+
+    pub fn toggle_video_minimized(&mut self, cx: &mut Context<Self>) {
+        self.video_minimized = !self.video_minimized;
+        if self.video_minimized {
+            self.video_fullscreen = false;
         }
         cx.notify();
     }
 
-    pub fn refresh_collections(&mut self, cx: &mut Context<Self>) {
-        let query = self.collections_input.read(cx).value().to_string();
-        if let Some(cat) = &self.catalogue
-            && let Ok(list) =
-                cat.collections((!query.trim().is_empty()).then_some(query.as_str()), 120, 0)
-        {
-            self.collections = list;
-        }
+    pub fn refresh_teachers_debounced(&mut self, cx: &mut Context<Self>) {
+        self.teachers_gen = self.teachers_gen.wrapping_add(1);
+        let gen_id = self.teachers_gen;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(SEARCH_DEBOUNCE_MS))
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                if app.teachers_gen == gen_id {
+                    app.refresh_teachers(cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn refresh_teachers(&mut self, cx: &mut Context<Self>) {
+        let query = self.teachers_input.read(cx).value().to_string();
+        self.teachers_visible = 80;
+        self.teachers_gen = self.teachers_gen.wrapping_add(1);
+        let gen_id = self.teachers_gen;
+        let Some(db_path) = self.catalogue_path.clone() else {
+            return;
+        };
+        let task = cx.background_executor().spawn(async move {
+            CatalogueStore::open(&db_path)
+                .and_then(|store| {
+                    store.teachers((!query.trim().is_empty()).then_some(query.as_str()))
+                })
+                .ok()
+        });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |app, cx| {
+                if app.teachers_gen == gen_id
+                    && let Some(list) = result
+                {
+                    app.teachers = list;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn load_more_teachers(&mut self, cx: &mut Context<Self>) {
+        self.teachers_visible = (self.teachers_visible + 80).min(self.teachers.len());
         cx.notify();
+    }
+
+    pub fn clear_teachers_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.teachers_input
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        self.refresh_teachers(cx);
+    }
+
+    pub fn refresh_collections_debounced(&mut self, cx: &mut Context<Self>) {
+        self.collections_gen = self.collections_gen.wrapping_add(1);
+        let gen_id = self.collections_gen;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(SEARCH_DEBOUNCE_MS))
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                if app.collections_gen == gen_id {
+                    app.refresh_collections(cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn refresh_collections(&mut self, cx: &mut Context<Self>) {
+        self.collections_limit = 120;
+        self.fetch_collections(cx);
+    }
+
+    pub fn load_more_collections(&mut self, cx: &mut Context<Self>) {
+        self.collections_limit += 120;
+        self.fetch_collections(cx);
+    }
+
+    fn fetch_collections(&mut self, cx: &mut Context<Self>) {
+        let query = self.collections_input.read(cx).value().to_string();
+        let limit = self.collections_limit;
+        self.collections_gen = self.collections_gen.wrapping_add(1);
+        let gen_id = self.collections_gen;
+        let Some(db_path) = self.catalogue_path.clone() else {
+            return;
+        };
+        let task = cx.background_executor().spawn(async move {
+            CatalogueStore::open(&db_path)
+                .and_then(|store| {
+                    store.collections(
+                        (!query.trim().is_empty()).then_some(query.as_str()),
+                        limit,
+                        0,
+                    )
+                })
+                .ok()
+        });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |app, cx| {
+                if app.collections_gen == gen_id
+                    && let Some(list) = result
+                {
+                    app.collections = list;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn clear_collections_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.collections_input
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        self.refresh_collections(cx);
+    }
+
+    pub fn refresh_command_search_debounced(&mut self, cx: &mut Context<Self>) {
+        self.command_gen = self.command_gen.wrapping_add(1);
+        let gen_id = self.command_gen;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(SEARCH_DEBOUNCE_MS))
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                if app.command_gen == gen_id {
+                    app.refresh_command_search(cx);
+                }
+            });
+        })
+        .detach();
     }
 
     pub fn refresh_command_search(&mut self, cx: &mut Context<Self>) {
         let query = self.command_input.read(cx).value().to_string();
+        self.command_selected_idx = 0;
         self.command_gen = self.command_gen.wrapping_add(1);
         let gen_id = self.command_gen;
         let Some(db_path) = self.catalogue_path.clone() else {
@@ -606,11 +1013,58 @@ impl DhammaApp {
                     && let Some(res) = result
                 {
                     app.command_results = res;
+                    app.command_selected_idx = 0;
                     cx.notify();
                 }
             });
         })
         .detach();
+    }
+
+    pub fn command_item_count(&self) -> usize {
+        self.command_results.teachers.len().min(4)
+            + self.command_results.collections.len().min(4)
+            + self.command_results.talks.len().min(5)
+    }
+
+    pub fn move_command_selection(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let count = self.command_item_count();
+        if count == 0 {
+            self.command_selected_idx = 0;
+            return;
+        }
+        let next = (self.command_selected_idx as isize + delta).rem_euclid(count as isize);
+        self.command_selected_idx = next as usize;
+        cx.notify();
+    }
+
+    pub fn activate_command_selection(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let idx = self.command_selected_idx;
+        let t_len = self.command_results.teachers.len().min(4);
+        if idx < t_len {
+            let tid = self.command_results.teachers[idx].id;
+            self.navigate(Route::TeacherDetail(tid), cx);
+            return true;
+        }
+        let c_idx = idx - t_len;
+        let c_len = self.command_results.collections.len().min(4);
+        if c_idx < c_len {
+            let cid = self.command_results.collections[c_idx].id;
+            self.navigate(Route::CollectionDetail(cid), cx);
+            return true;
+        }
+        let talk_idx = c_idx - c_len;
+        let talk_len = self.command_results.talks.len().min(5);
+        if talk_idx < talk_len {
+            let talk = self.command_results.talks[talk_idx].clone();
+            self.play_talk(talk, window, cx);
+            return true;
+        }
+        false
     }
 
     pub fn refresh_user_talk_lists(&mut self) {
@@ -622,6 +1076,8 @@ impl DhammaApp {
         let hist_ids: Vec<i64> = self.history.iter().map(|h| h.talk_id).collect();
         self.history_talks = cat.get_talks_by_ids(&hist_ids).unwrap_or_default();
         self.queue_talks = cat.get_talks_by_ids(&self.queue_ids).unwrap_or_default();
+        let dl_ids: Vec<i64> = self.downloaded_files.keys().copied().collect();
+        self.downloaded_talks = cat.get_talks_by_ids(&dl_ids).unwrap_or_default();
     }
 
     pub fn play_talk(&mut self, talk: Talk, window: &mut Window, cx: &mut Context<Self>) {
@@ -637,6 +1093,9 @@ impl DhammaApp {
         }
         self.latest_video_frame = None;
         self.playback_error = None;
+        if talk.is_video() {
+            self.video_minimized = false;
+        }
 
         let resume_pos = self
             .resume_map
@@ -656,6 +1115,8 @@ impl DhammaApp {
         };
 
         if let Some(mut pb) = opened {
+            pb.set_volume(self.settings.volume);
+            pb.set_muted(self.settings.muted);
             pb.play();
             self.playback = Some(pb);
             self.is_playing = true;
@@ -676,8 +1137,9 @@ impl DhammaApp {
             }
             self.current_talk = Some(talk);
             self.refresh_user_talk_lists();
+            self.sync_scrubber(window, cx);
         } else {
-            self.playback_error = Some("Unable to initialize native media player.".to_string());
+            self.playback_error = Some(self.copy().notif_player_init_failed().to_string());
         }
         cx.notify();
     }
@@ -700,12 +1162,12 @@ impl DhammaApp {
         }
     }
 
-    pub fn seek_by(&mut self, delta: f64, cx: &mut Context<Self>) {
+    pub fn seek_by(&mut self, delta: f64, window: Option<&mut Window>, cx: &mut Context<Self>) {
         let target = (self.position + delta).clamp(0.0, self.duration.max(0.0));
-        self.seek_to(target, cx);
+        self.seek_to(target, window, cx);
     }
 
-    pub fn seek_to(&mut self, target: f64, cx: &mut Context<Self>) {
+    pub fn seek_to(&mut self, target: f64, window: Option<&mut Window>, cx: &mut Context<Self>) {
         self.position = target.max(0.0);
         if let Some(pb) = self.playback.as_mut() {
             pb.seek(self.position);
@@ -713,7 +1175,21 @@ impl DhammaApp {
         if let Some(t) = &self.current_talk {
             self.save_resume(t.id, self.position, self.duration);
         }
+        if let Some(w) = window {
+            self.sync_scrubber(w, cx);
+        }
         cx.notify();
+    }
+
+    fn sync_scrubber(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let norm = if self.duration > 0.0 {
+            ((self.position / self.duration).clamp(0.0, 1.0) * 1000.0) as f32
+        } else {
+            0.0
+        };
+        self.scrubber.update(cx, |s, cx| {
+            s.set_value(norm, window, cx);
+        });
     }
 
     pub fn cycle_playback_rate(&mut self, cx: &mut Context<Self>) {
@@ -737,6 +1213,49 @@ impl DhammaApp {
         cx.notify();
     }
 
+    pub fn set_volume(&mut self, volume: f32, cx: &mut Context<Self>) {
+        self.settings.volume = volume.clamp(0.0, 1.0);
+        if self.settings.volume > 0.0 && self.settings.muted {
+            self.settings.muted = false;
+        }
+        if let Some(pb) = self.playback.as_mut() {
+            pb.set_volume(self.settings.volume);
+            pb.set_muted(self.settings.muted);
+        }
+        if let Some(store) = &self.user_state {
+            let _ = store.save_settings(&self.settings);
+        }
+        cx.notify();
+    }
+
+    pub fn toggle_mute(&mut self, cx: &mut Context<Self>) {
+        self.settings.muted = !self.settings.muted;
+        if let Some(pb) = self.playback.as_mut() {
+            pb.set_muted(self.settings.muted);
+        }
+        if let Some(store) = &self.user_state {
+            let _ = store.save_settings(&self.settings);
+        }
+        cx.notify();
+    }
+
+    pub fn cycle_repeat_mode(&mut self, cx: &mut Context<Self>) {
+        self.set_repeat_mode(self.settings.repeat_mode.next(), cx);
+    }
+
+    pub fn set_repeat_mode(&mut self, mode: RepeatMode, cx: &mut Context<Self>) {
+        self.settings.repeat_mode = mode;
+        if let Some(store) = &self.user_state {
+            let _ = store.save_settings(&self.settings);
+        }
+        cx.notify();
+    }
+
+    pub fn set_sleep_timer(&mut self, timer: SleepTimer, cx: &mut Context<Self>) {
+        self.sleep_timer = timer;
+        cx.notify();
+    }
+
     pub fn enqueue_talk(&mut self, talk_id: i64, window: &mut Window, cx: &mut Context<Self>) {
         if !self.queue_ids.contains(&talk_id) {
             self.queue_ids.push(talk_id);
@@ -744,7 +1263,8 @@ impl DhammaApp {
                 let _ = store.save_queue_ids(&self.queue_ids);
             }
             self.refresh_user_talk_lists();
-            window.push_notification(Notification::info("Added to Up Next"), cx);
+            let msg = self.copy().added_to_queue();
+            window.push_notification(Notification::info(msg), cx);
             cx.notify();
         }
     }
@@ -784,12 +1304,40 @@ impl DhammaApp {
         }
     }
 
-    pub fn clear_queue(&mut self, cx: &mut Context<Self>) {
+    pub fn remove_from_queue(&mut self, idx: usize, cx: &mut Context<Self>) {
+        if idx < self.queue_ids.len() {
+            self.queue_ids.remove(idx);
+            if let Some(store) = self.user_state.as_mut() {
+                let _ = store.save_queue_ids(&self.queue_ids);
+            }
+            self.refresh_user_talk_lists();
+            cx.notify();
+        }
+    }
+
+    pub fn clear_queue(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.queue_ids.is_empty() {
+            return;
+        }
+        self.last_cleared_queue = self.queue_ids.clone();
         self.queue_ids.clear();
         self.queue_talks.clear();
         if let Some(store) = self.user_state.as_mut() {
             let _ = store.save_queue_ids(&[]);
         }
+        window.push_notification(Notification::info(self.copy().notif_queue_cleared()), cx);
+        cx.notify();
+    }
+
+    pub fn undo_clear_queue(&mut self, cx: &mut Context<Self>) {
+        if self.last_cleared_queue.is_empty() {
+            return;
+        }
+        self.queue_ids = std::mem::take(&mut self.last_cleared_queue);
+        if let Some(store) = self.user_state.as_mut() {
+            let _ = store.save_queue_ids(&self.queue_ids);
+        }
+        self.refresh_user_talk_lists();
         cx.notify();
     }
 
@@ -812,7 +1360,7 @@ impl DhammaApp {
         let candidates = talk.download_candidates();
         if candidates.is_empty() {
             window.push_notification(
-                Notification::warning("This format can be opened externally in your browser."),
+                Notification::warning(self.copy().notif_open_external_hint()),
                 cx,
             );
             return;
@@ -824,15 +1372,21 @@ impl DhammaApp {
             self.downloads_dir.clone(),
         ) {
             Ok(()) => {
-                window.push_notification(
-                    Notification::info(format!("Downloading: {}", talk.title)),
-                    cx,
-                );
+                self.active_download_talks.insert(talk.id, talk.clone());
+                let msg = self.copy().notif_downloading(&talk.title);
+                window.push_notification(Notification::info(msg), cx);
             }
             Err(e) => {
                 window.push_notification(Notification::error(e.to_string()), cx);
             }
         }
+        cx.notify();
+    }
+
+    pub fn cancel_download(&mut self, talk_id: i64, cx: &mut Context<Self>) {
+        self.downloads.cancel(talk_id);
+        self.downloads.clear_terminal(talk_id);
+        self.active_download_talks.remove(&talk_id);
         cx.notify();
     }
 
@@ -856,20 +1410,34 @@ impl DhammaApp {
                     )
                     .is_ok()
                 {
+                    self.active_download_talks.insert(talk.id, talk.clone());
                     started += 1;
                 }
             }
         }
         if started > 0 {
-            window.push_notification(
-                Notification::info(format!("Queued {started} items for offline download")),
-                cx,
-            );
+            let msg = self.copy().notif_queued_downloads(started);
+            window.push_notification(Notification::info(msg), cx);
         }
         cx.notify();
     }
 
-    pub fn delete_download(&mut self, talk_id: i64, cx: &mut Context<Self>) {
+    pub fn request_delete_download(
+        &mut self,
+        talk_id: i64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.confirm_delete_download_id == Some(talk_id) {
+            self.confirm_delete_download_id = None;
+            self.delete_download(talk_id, window, cx);
+        } else {
+            self.confirm_delete_download_id = Some(talk_id);
+            cx.notify();
+        }
+    }
+
+    pub fn delete_download(&mut self, talk_id: i64, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(path) = self.downloaded_files.remove(&talk_id) {
             let _ = remove_downloaded_file(&path, &self.downloads_dir);
         }
@@ -877,7 +1445,37 @@ impl DhammaApp {
             let _ = store.remove_download(talk_id);
         }
         self.downloads.clear_terminal(talk_id);
+        self.refresh_user_talk_lists();
+        window.push_notification(Notification::info(self.copy().notif_download_removed()), cx);
         cx.notify();
+    }
+
+    pub fn offline_storage_bytes(&self) -> u64 {
+        self.downloaded_files
+            .values()
+            .filter_map(|p| fs::metadata(p).ok().map(|m| m.len()))
+            .sum()
+    }
+
+    pub fn reveal_downloads_folder(&self) {
+        let _ = fs::create_dir_all(&self.downloads_dir);
+        let _ = open::that(&self.downloads_dir);
+    }
+
+    pub fn request_clear_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.confirm_clear_history {
+            self.confirm_clear_history = false;
+            if let Some(store) = &self.user_state {
+                let _ = store.clear_history();
+            }
+            self.history.clear();
+            self.history_talks.clear();
+            window.push_notification(Notification::info(self.copy().history_cleared()), cx);
+            cx.notify();
+        } else {
+            self.confirm_clear_history = true;
+            cx.notify();
+        }
     }
 
     pub fn open_talk_externally(
@@ -895,10 +1493,7 @@ impl DhammaApp {
         if let Some(url) = talk.validated_https_url() {
             let _ = open::that(url.as_str());
         } else {
-            window.push_notification(
-                Notification::warning("No approved HTTPS URL available."),
-                cx,
-            );
+            window.push_notification(Notification::warning(self.copy().notif_no_url()), cx);
         }
     }
 
@@ -931,11 +1526,24 @@ impl DhammaApp {
         apply_bagan_theme(is_dark, window, cx);
     }
 
-    pub fn set_locale(&mut self, locale: Locale, cx: &mut Context<Self>) {
+    pub fn set_locale(&mut self, locale: Locale, window: &mut Window, cx: &mut Context<Self>) {
         self.settings.locale = locale;
         if let Some(store) = &self.user_state {
             let _ = store.save_settings(&self.settings);
         }
+        let copy = UiCopy::new(locale);
+        self.explore_input.update(cx, |s, cx| {
+            s.set_placeholder(copy.search_placeholder(), window, cx)
+        });
+        self.teachers_input.update(cx, |s, cx| {
+            s.set_placeholder(copy.filter_teachers_placeholder(), window, cx)
+        });
+        self.collections_input.update(cx, |s, cx| {
+            s.set_placeholder(copy.filter_collections_placeholder(), window, cx)
+        });
+        self.command_input.update(cx, |s, cx| {
+            s.set_placeholder(copy.command_palette_placeholder(), window, cx)
+        });
         cx.notify();
     }
 
@@ -965,5 +1573,9 @@ impl DhammaApp {
 
     pub fn item_sizes_for_explore(&self) -> Rc<Vec<gpui_kit::Size<gpui_kit::Pixels>>> {
         Rc::clone(&self.explore_item_sizes)
+    }
+
+    pub fn item_sizes_for_collection_detail(&self) -> Rc<Vec<gpui_kit::Size<gpui_kit::Pixels>>> {
+        Rc::clone(&self.collection_detail_item_sizes)
     }
 }

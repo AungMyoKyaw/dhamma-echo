@@ -33,12 +33,41 @@ pub enum ThemePreference {
     System,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RepeatMode {
+    #[default]
+    Off,
+    One,
+    All,
+}
+
+impl RepeatMode {
+    pub fn next(self) -> Self {
+        match self {
+            Self::Off => Self::One,
+            Self::One => Self::All,
+            Self::All => Self::Off,
+        }
+    }
+}
+
+fn default_volume() -> f32 {
+    1.0
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SettingsState {
     pub playback_rate: f32,
     pub browse_limit: i64,
     pub theme: ThemePreference,
     pub locale: Locale,
+    #[serde(default = "default_volume")]
+    pub volume: f32,
+    #[serde(default)]
+    pub muted: bool,
+    #[serde(default)]
+    pub repeat_mode: RepeatMode,
 }
 
 impl Default for SettingsState {
@@ -48,6 +77,9 @@ impl Default for SettingsState {
             browse_limit: 100,
             theme: ThemePreference::System,
             locale: Locale::EnUs,
+            volume: 1.0,
+            muted: false,
+            repeat_mode: RepeatMode::Off,
         }
     }
 }
@@ -65,6 +97,10 @@ impl SettingsState {
             25 | 50 | 100 | 200 => self.browse_limit,
             _ => 100,
         };
+        if !self.volume.is_finite() {
+            self.volume = 1.0;
+        }
+        self.volume = self.volume.clamp(0.0, 1.0);
     }
 }
 
@@ -244,6 +280,11 @@ impl UserStateStore {
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(rows)
+    }
+
+    pub fn clear_history(&self) -> Result<()> {
+        self.conn.execute("DELETE FROM history", [])?;
+        Ok(())
     }
 
     pub fn record_history(&self, talk_id: i64) -> Result<()> {
