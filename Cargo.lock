@@ -1497,7 +1497,7 @@ dependencies = [
 
 [[package]]
 name = "dhamma-catalogue"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "rusqlite",
  "serde",
@@ -1508,7 +1508,7 @@ dependencies = [
 
 [[package]]
 name = "dhamma-downloads"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "reqwest",
  "thiserror 2.0.21",
@@ -1517,7 +1517,7 @@ dependencies = [
 
 [[package]]
 name = "dhamma-echo-native"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "anyhow",
  "dhamma-catalogue",
@@ -1535,14 +1535,14 @@ dependencies = [
 
 [[package]]
 name = "dhamma-i18n"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "dhamma-library-state"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "dhamma-i18n",
  "rusqlite",
@@ -1553,7 +1553,7 @@ dependencies = [
 
 [[package]]
 name = "dhamma-playback"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "image",
  "objc2 0.6.5",
@@ -1568,7 +1568,7 @@ dependencies = [
 
 [[package]]
 name = "dhamma-theme"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "anyhow",
  "gpui-kit",

@@ -4,6 +4,12 @@ All notable changes to this project are documented here.
 
 ## [Unreleased]
 
+## [0.8.1] - 2026-12-01
+
+### Changed
+
+- Regenerated desktop app icons (`icons/icon.icns`, `icons/icon.ico`, `icons/icon.png`, `icons/app-icon.png`, and PNG sizes) from the Bagan Manuscript lacquer mark (`assets/logo.png`).
+
 ## [0.8.0] - 2026-12-01
 
 ### Added
