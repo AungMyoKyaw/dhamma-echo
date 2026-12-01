@@ -332,6 +332,24 @@ impl Copy {
     pub fn loading(&self) -> &'static str {
         self.pick("Loading…", "ဖွင့်နေပါသည်…")
     }
+    pub fn connecting(&self) -> &'static str {
+        self.pick("Connecting…", "ချိတ်ဆက်နေပါသည်…")
+    }
+    pub fn connecting_slowly(&self) -> &'static str {
+        self.pick(
+            "Still connecting to media server…",
+            "မီဒီယာဆာဗာသို့ ချိတ်ဆက်နေဆဲဖြစ်ပါသည်…",
+        )
+    }
+    pub fn playback_timed_out(&self) -> &'static str {
+        self.pick(
+            "Timed out connecting to media server.",
+            "မီဒီယာဆာဗာသို့ ချိတ်ဆက်ချိန် ကျော်လွန်သွားပါသည်။",
+        )
+    }
+    pub fn playback_failed(&self) -> &'static str {
+        self.pick("Playback failed.", "ဖွင့်၍မရပါ။")
+    }
     pub fn welcome_title(&self) -> &'static str {
         self.pick(
             "A quiet desktop library for Dhamma talks",

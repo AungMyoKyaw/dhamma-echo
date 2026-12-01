@@ -1,5 +1,6 @@
 use std::{
     path::Path,
+    sync::Mutex,
     time::{Duration, Instant},
 };
 
@@ -14,9 +15,13 @@ use objc2_core_video::{CVBuffer, kCVPixelFormatType_420YpCbCr8BiPlanarFullRange}
 use objc2_foundation::{NSDictionary, NSNumber, NSString, NSURL};
 use url::Url;
 
-use crate::{PlaybackEvent, PlaybackSnapshot, VideoFrame};
+use crate::{PlaybackError, PlaybackEvent, PlaybackSnapshot, VideoFrame};
 
-const CANDIDATE_TIMEOUT: Duration = Duration::from_secs(10);
+const SLOW_CONNECT_THRESHOLD: Duration = Duration::from_secs(7);
+const CANDIDATE_TIMEOUT: Duration = Duration::from_secs(30);
+const PREFERRED_FORWARD_BUFFER_SECS: f64 = 4.0;
+
+static PREFERRED_HOST: Mutex<Option<String>> = Mutex::new(None);
 
 pub struct Playback {
     player: Retained<AVPlayer>,
@@ -30,7 +35,8 @@ pub struct Playback {
     pending_seek: Option<f64>,
     requested_play: bool,
     emitted_end: bool,
-    load_started_at: Option<Instant>,
+    candidate_load_started_at: Option<Instant>,
+    overall_load_started_at: Option<Instant>,
     video_output: Option<Retained<AVPlayerItemVideoOutput>>,
     latest_frame: Option<CFRetained<CVBuffer>>,
 }
@@ -42,6 +48,8 @@ impl Playback {
         rate: f32,
         is_video: bool,
     ) -> Option<Self> {
+        let preferred_host = PREFERRED_HOST.lock().ok().and_then(|guard| guard.clone());
+        let candidates = crate::prioritize_candidates(candidates, preferred_host.as_deref());
         let first = candidates.first()?;
         let ns_url = NSURL::URLWithString(&NSString::from_str(first.as_str()))?;
         Self::open_nsurl(&ns_url, candidates, false, position, rate, is_video)
@@ -63,12 +71,16 @@ impl Playback {
     ) -> Option<Self> {
         let main = MainThreadMarker::new()?;
         let item = unsafe { AVPlayerItem::playerItemWithURL(url, main) };
+        if !is_local {
+            unsafe { item.setPreferredForwardBufferDuration(PREFERRED_FORWARD_BUFFER_SECS) };
+        }
         let video_output = if is_video {
             attach_video_output(&item)
         } else {
             None
         };
         let player = unsafe { AVPlayer::playerWithPlayerItem(Some(&item), main) };
+        let now = Instant::now();
         Some(Self {
             player,
             candidates,
@@ -81,7 +93,8 @@ impl Playback {
             pending_seek: (position > 0.0).then_some(position),
             requested_play: false,
             emitted_end: false,
-            load_started_at: Some(Instant::now()),
+            candidate_load_started_at: Some(now),
+            overall_load_started_at: Some(now),
             video_output,
             latest_frame: None,
         })
@@ -90,8 +103,12 @@ impl Playback {
     pub fn play(&mut self) {
         self.requested_play = true;
         self.emitted_end = false;
-        if self.load_started_at.is_none() {
-            self.load_started_at = Some(Instant::now());
+        let now = Instant::now();
+        if self.candidate_load_started_at.is_none() {
+            self.candidate_load_started_at = Some(now);
+        }
+        if self.overall_load_started_at.is_none() {
+            self.overall_load_started_at = Some(now);
         }
         if self.pending_seek.is_none() {
             unsafe { self.player.setRate(self.rate) };
@@ -131,7 +148,13 @@ impl Playback {
     }
 
     pub fn stop(&mut self) {
+        self.abort_current_item();
+    }
+
+    fn abort_current_item(&mut self) {
         self.requested_play = false;
+        self.candidate_load_started_at = None;
+        self.overall_load_started_at = None;
         unsafe {
             self.player.pause();
             self.player.replaceCurrentItemWithPlayerItem(None);
@@ -158,30 +181,39 @@ impl Playback {
             let message = unsafe { item.error() }
                 .map(|e| e.localizedDescription().to_string())
                 .unwrap_or_else(|| "Playback failed".to_string());
-            self.requested_play = false;
-            events.push(PlaybackEvent::Failed(message));
+            self.abort_current_item();
+            events.push(PlaybackEvent::Failed(PlaybackError::Backend(message)));
             return events;
         }
 
         if status == AVPlayerItemStatus::Unknown
             && !self.is_local
             && self
-                .load_started_at
+                .candidate_load_started_at
                 .map(|t| t.elapsed() >= CANDIDATE_TIMEOUT)
                 .unwrap_or(false)
         {
             if self.try_next_candidate() {
                 return events;
             }
-            self.requested_play = false;
-            events.push(PlaybackEvent::Failed(
-                "Timed out connecting to media server.".to_string(),
-            ));
+            self.abort_current_item();
+            events.push(PlaybackEvent::Failed(PlaybackError::TimedOut));
             return events;
         }
 
         if status == AVPlayerItemStatus::ReadyToPlay {
-            self.load_started_at = None;
+            self.candidate_load_started_at = None;
+            self.overall_load_started_at = None;
+            if !self.is_local
+                && let Some(host) = self
+                    .candidates
+                    .get(self.candidate_index)
+                    .and_then(|u| u.host_str())
+                    .map(|h| h.to_ascii_lowercase())
+                && let Ok(mut guard) = PREFERRED_HOST.lock()
+            {
+                *guard = Some(host);
+            }
             if self.pending_seek.is_some() {
                 self.apply_seek();
             }
@@ -204,6 +236,13 @@ impl Playback {
         let is_buffering = self.requested_play
             && (status == AVPlayerItemStatus::Unknown
                 || time_status == AVPlayerTimeControlStatus::WaitingToPlayAtSpecifiedRate);
+        let is_connecting_slowly = !self.is_local
+            && self.requested_play
+            && status == AVPlayerItemStatus::Unknown
+            && self
+                .overall_load_started_at
+                .map(|t| t.elapsed() >= SLOW_CONNECT_THRESHOLD)
+                .unwrap_or(false);
 
         if self.is_video {
             self.capture_video_frame(&item);
@@ -212,6 +251,7 @@ impl Playback {
         events.push(PlaybackEvent::Progress(PlaybackSnapshot {
             is_playing,
             is_buffering,
+            is_connecting_slowly,
             position,
             duration,
         }));
@@ -263,13 +303,16 @@ impl Playback {
             return false;
         };
         let item = unsafe { AVPlayerItem::playerItemWithURL(&ns_url, main) };
+        if !self.is_local {
+            unsafe { item.setPreferredForwardBufferDuration(PREFERRED_FORWARD_BUFFER_SECS) };
+        }
         self.video_output = if self.is_video {
             attach_video_output(&item)
         } else {
             None
         };
         unsafe { self.player.replaceCurrentItemWithPlayerItem(Some(&item)) };
-        self.load_started_at = Some(Instant::now());
+        self.candidate_load_started_at = Some(Instant::now());
         if self.requested_play {
             unsafe { self.player.setRate(self.rate) };
         }

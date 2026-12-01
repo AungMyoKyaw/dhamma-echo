@@ -48,9 +48,54 @@ jobs:
           cargo fmt --all -- --check
           cargo clippy --workspace --locked --all-targets -- -D warnings
           cargo test --workspace --locked
+      - name: Import Developer ID Certificate & Notarization Key
+        if: matrix.os == 'macos-latest'
+        env:
+          MACOS_CERT_P12_BASE64: ${{ secrets.MACOS_CERT_P12_BASE64 }}
+          MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+          ASC_KEY_P8_BASE64: ${{ secrets.ASC_KEY_P8_BASE64 }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+        run: |
+          if [ -n "$MACOS_CERT_P12_BASE64" ] && [ -n "$MACOS_CERT_PASSWORD" ]; then
+            KEYCHAIN_PATH="$RUNNER_TEMP/build.keychain-db"
+            CERT_PATH="$RUNNER_TEMP/developer-id.p12"
+            KEYCHAIN_PASS="$(openssl rand -hex 24)"
+
+            echo "$MACOS_CERT_P12_BASE64" | base64 --decode > "$CERT_PATH"
+            security create-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+            security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+            security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+            security import "$CERT_PATH" -P "$MACOS_CERT_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+            security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+            security list-keychain -d user -s "$KEYCHAIN_PATH"
+
+            CODESIGN_IDENTITY="$(security find-identity -v -p codesigning "$KEYCHAIN_PATH" | awk -F'"' '/Developer ID Application/ { print $2; exit }')"
+            if [ -z "$CODESIGN_IDENTITY" ]; then
+              echo "::error::Developer ID Application identity not found in imported certificate"
+              exit 1
+            fi
+            echo "CODESIGN_IDENTITY=$CODESIGN_IDENTITY" >> "$GITHUB_ENV"
+            rm -f "$CERT_PATH"
+          else
+            echo "Developer ID certificate secrets not set; using ad-hoc signing."
+          fi
+
+          if [ -n "$ASC_KEY_P8_BASE64" ] && [ -n "$ASC_KEY_ID" ] && [ -n "$ASC_ISSUER_ID" ]; then
+            KEY_PATH="$RUNNER_TEMP/AuthKey_${ASC_KEY_ID}.p8"
+            echo "$ASC_KEY_P8_BASE64" | base64 --decode > "$KEY_PATH"
+            chmod 600 "$KEY_PATH"
+            echo "ASC_KEY_PATH=$KEY_PATH" >> "$GITHUB_ENV"
+            echo "ASC_KEY_ID=$ASC_KEY_ID" >> "$GITHUB_ENV"
+            echo "ASC_ISSUER_ID=$ASC_ISSUER_ID" >> "$GITHUB_ENV"
+          fi
       - name: Package macOS
         if: matrix.os == 'macos-latest'
         run: bash scripts/package-macos.sh
+      - name: Cleanup macOS Signing Keychain
+        if: always() && matrix.os == 'macos-latest'
+        run: |
+          rm -f "$RUNNER_TEMP/build.keychain-db" "$RUNNER_TEMP/developer-id.p12" "$RUNNER_TEMP"/AuthKey_*.p8 || true
       - name: Package Linux
         if: matrix.os == 'ubuntu-24.04'
         run: bash scripts/package-linux.sh

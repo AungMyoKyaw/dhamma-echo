@@ -4,6 +4,18 @@ All notable changes to this project are documented here.
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-01
+
+### Added
+
+- Embedded authentic offline portraits for 202 teachers (8 featured `256×256` PNGs with a warm gold ring and 194 `192×192` JPEGs) with automatic Bagan monogram seal fallback, wired across Teachers, Teacher Detail, Home, Player Bar, Collection Detail, Command Palette, and Up Next Queue.
+- Virtualized the full 256-teacher grid with `v_virtual_list` and a pinned search header, removing "Load more" pagination.
+- Added optional macOS Developer ID signing and notarization support in `scripts/package-macos.sh` and `.github/workflows/release.yml`.
+
+### Changed
+
+- Overhauled remote audio loading and slow-connection UX: in-place play-button and talk-row spinners without transport layout shift, indeterminate initial loading scrubber bar, unified slim slow-connection (`7s`) and error (`30s`) status strip above the player bar, clean `AVPlayerItem` abort on timeout (preventing ghost playback), `preferredForwardBufferDuration` tuning, session host affinity, and bilingual `en-US`/`my-MM` loading and error strings.
+
 ## [0.7.0] - 2026-11-30
 
 ### Added

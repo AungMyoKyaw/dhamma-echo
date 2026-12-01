@@ -15,7 +15,7 @@ use dhamma_i18n::Copy as UiCopy;
 use dhamma_library_state::{
     HistoryEntry, RepeatMode, SettingsState, ThemePreference, UiState, UserStateStore,
 };
-use dhamma_playback::{Playback, PlaybackEvent, VideoFrame};
+use dhamma_playback::{Playback, PlaybackError, PlaybackEvent, VideoFrame};
 use dhamma_theme::{BaganTokens, apply_bagan_theme};
 use gpui_kit::base::VirtualListScrollHandle;
 use gpui_kit::component::{
@@ -54,6 +54,24 @@ impl SleepTimer {
     }
 }
 
+pub const TEACHERS_PER_ROW: usize = 3;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AppPlaybackError {
+    InitFailed,
+    TimedOut,
+    Backend(String),
+}
+
+impl From<PlaybackError> for AppPlaybackError {
+    fn from(err: PlaybackError) -> Self {
+        match err {
+            PlaybackError::TimedOut => Self::TimedOut,
+            PlaybackError::Backend(msg) => Self::Backend(msg),
+        }
+    }
+}
+
 pub struct DhammaApp {
     pub catalogue_path: Option<PathBuf>,
     pub catalogue: Option<CatalogueStore>,
@@ -72,7 +90,6 @@ pub struct DhammaApp {
     pub summary: CatalogueSummary,
     pub featured_teachers: Vec<Teacher>,
     pub teachers: Vec<Teacher>,
-    pub teachers_visible: usize,
     pub collections: Vec<Collection>,
     pub collections_limit: i64,
     pub active_teacher: Option<TeacherDetail>,
@@ -94,6 +111,8 @@ pub struct DhammaApp {
     detail_gen: u64,
     command_gen: u64,
     pub explore_scroll: VirtualListScrollHandle,
+    pub teachers_scroll: VirtualListScrollHandle,
+    pub teachers_row_sizes: Rc<Vec<gpui_kit::Size<gpui_kit::Pixels>>>,
     pub collection_detail_scroll: VirtualListScrollHandle,
     pub collection_detail_item_sizes: Rc<Vec<gpui_kit::Size<gpui_kit::Pixels>>>,
     pub explore_input: Entity<InputState>,
@@ -122,9 +141,10 @@ pub struct DhammaApp {
     pub playback: Option<Playback>,
     pub is_playing: bool,
     pub is_buffering: bool,
+    pub is_connecting_slowly: bool,
     pub position: f64,
     pub duration: f64,
-    pub playback_error: Option<String>,
+    pub playback_error: Option<AppPlaybackError>,
     pub video_fullscreen: bool,
     pub video_minimized: bool,
     pub latest_video_frame: Option<VideoFrame>,
@@ -323,7 +343,6 @@ impl DhammaApp {
             summary: CatalogueSummary::default(),
             featured_teachers: Vec::new(),
             teachers: Vec::new(),
-            teachers_visible: 80,
             collections: Vec::new(),
             collections_limit: 120,
             active_teacher: None,
@@ -343,6 +362,8 @@ impl DhammaApp {
             detail_gen: 0,
             command_gen: 0,
             explore_scroll: VirtualListScrollHandle::new(),
+            teachers_scroll: VirtualListScrollHandle::new(),
+            teachers_row_sizes: Rc::new(Vec::new()),
             collection_detail_scroll: VirtualListScrollHandle::new(),
             collection_detail_item_sizes: Rc::new(Vec::new()),
             explore_input,
@@ -367,6 +388,7 @@ impl DhammaApp {
             playback: None,
             is_playing: false,
             is_buffering: false,
+            is_connecting_slowly: false,
             position: 0.0,
             duration: 0.0,
             playback_error: None,
@@ -432,6 +454,7 @@ impl DhammaApp {
                 self.current_talk = Some(talk);
             }
         }
+        self.rebuild_teachers_row_sizes();
         self.rebuild_explore_sizes();
         self.refresh_user_talk_lists();
         cx.notify();
@@ -473,6 +496,7 @@ impl DhammaApp {
             dirty = true;
         }
 
+        let mut clear_playback = false;
         if let Some(pb) = self.playback.as_mut() {
             let events = pb.poll();
             let new_frame = pb.latest_video_frame();
@@ -485,9 +509,18 @@ impl DhammaApp {
                     PlaybackEvent::Progress(snap) => {
                         if self.is_playing != snap.is_playing
                             || self.is_buffering != snap.is_buffering
+                            || self.is_connecting_slowly != snap.is_connecting_slowly
                         {
                             self.is_playing = snap.is_playing;
                             self.is_buffering = snap.is_buffering;
+                            self.is_connecting_slowly = snap.is_connecting_slowly;
+                            dirty = true;
+                        }
+                        if snap.is_playing
+                            && (self.playback_error.is_some() || self.is_connecting_slowly)
+                        {
+                            self.playback_error = None;
+                            self.is_connecting_slowly = false;
                             dirty = true;
                         }
                         if !self.is_scrubbing && (self.position - snap.position).abs() > 0.2 {
@@ -516,6 +549,7 @@ impl DhammaApp {
                     PlaybackEvent::Ended => {
                         self.is_playing = false;
                         self.is_buffering = false;
+                        self.is_connecting_slowly = false;
                         let finished_talk = self.current_talk.clone();
                         if let Some(talk) = &finished_talk {
                             self.save_resume(talk.id, 0.0, self.duration);
@@ -552,14 +586,19 @@ impl DhammaApp {
                         }
                         dirty = true;
                     }
-                    PlaybackEvent::Failed(msg) => {
+                    PlaybackEvent::Failed(err) => {
                         self.is_playing = false;
                         self.is_buffering = false;
-                        self.playback_error = Some(msg);
+                        self.is_connecting_slowly = false;
+                        self.playback_error = Some(err.into());
+                        clear_playback = true;
                         dirty = true;
                     }
                 }
             }
+        }
+        if clear_playback {
+            self.playback = None;
         }
 
         // Poll downloads
@@ -843,7 +882,30 @@ impl DhammaApp {
         }
     }
 
+    pub fn playback_error_text(&self) -> Option<String> {
+        let copy = self.copy();
+        self.playback_error.as_ref().map(|err| match err {
+            AppPlaybackError::InitFailed => copy.notif_player_init_failed().to_string(),
+            AppPlaybackError::TimedOut => copy.playback_timed_out().to_string(),
+            AppPlaybackError::Backend(msg) if msg.trim().is_empty() => {
+                copy.playback_failed().to_string()
+            }
+            AppPlaybackError::Backend(msg) => msg.clone(),
+        })
+    }
+
     pub fn dismiss_playback_error(&mut self, cx: &mut Context<Self>) {
+        self.playback_error = None;
+        cx.notify();
+    }
+
+    pub fn cancel_loading(&mut self, cx: &mut Context<Self>) {
+        if let Some(mut pb) = self.playback.take() {
+            pb.stop();
+        }
+        self.is_playing = false;
+        self.is_buffering = false;
+        self.is_connecting_slowly = false;
         self.playback_error = None;
         cx.notify();
     }
@@ -874,7 +936,6 @@ impl DhammaApp {
 
     pub fn refresh_teachers(&mut self, cx: &mut Context<Self>) {
         let query = self.teachers_input.read(cx).value().to_string();
-        self.teachers_visible = 80;
         self.teachers_gen = self.teachers_gen.wrapping_add(1);
         let gen_id = self.teachers_gen;
         let Some(db_path) = self.catalogue_path.clone() else {
@@ -894,16 +955,12 @@ impl DhammaApp {
                     && let Some(list) = result
                 {
                     app.teachers = list;
+                    app.rebuild_teachers_row_sizes();
                     cx.notify();
                 }
             });
         })
         .detach();
-    }
-
-    pub fn load_more_teachers(&mut self, cx: &mut Context<Self>) {
-        self.teachers_visible = (self.teachers_visible + 80).min(self.teachers.len());
-        cx.notify();
     }
 
     pub fn clear_teachers_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1093,6 +1150,7 @@ impl DhammaApp {
         }
         self.latest_video_frame = None;
         self.playback_error = None;
+        self.is_connecting_slowly = false;
         if talk.is_video() {
             self.video_minimized = false;
         }
@@ -1139,16 +1197,21 @@ impl DhammaApp {
             self.refresh_user_talk_lists();
             self.sync_scrubber(window, cx);
         } else {
-            self.playback_error = Some(self.copy().notif_player_init_failed().to_string());
+            self.is_playing = false;
+            self.is_buffering = false;
+            self.is_connecting_slowly = false;
+            self.playback_error = Some(AppPlaybackError::InitFailed);
         }
         cx.notify();
     }
 
     pub fn toggle_play_pause(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(pb) = self.playback.as_mut() {
-            if pb.wants_playback() {
+            if pb.wants_playback() || self.is_buffering {
                 pb.pause();
                 self.is_playing = false;
+                self.is_buffering = false;
+                self.is_connecting_slowly = false;
                 if let Some(t) = &self.current_talk {
                     self.save_resume(t.id, self.position, self.duration);
                 }
@@ -1548,6 +1611,19 @@ impl DhammaApp {
         if let Some(store) = &self.user_state {
             let _ = store.save_resume(talk_id, pos, dur);
         }
+    }
+
+    fn rebuild_teachers_row_sizes(&mut self) {
+        let row_count = self.teachers.len().div_ceil(TEACHERS_PER_ROW);
+        self.teachers_row_sizes =
+            Rc::new(vec![
+                gpui_kit::size(gpui_kit::px(1200.), gpui_kit::px(84.));
+                row_count
+            ]);
+    }
+
+    pub fn item_sizes_for_teachers(&self) -> Rc<Vec<gpui_kit::Size<gpui_kit::Pixels>>> {
+        Rc::clone(&self.teachers_row_sizes)
     }
 
     pub fn item_sizes_for_explore(&self) -> Rc<Vec<gpui_kit::Size<gpui_kit::Pixels>>> {

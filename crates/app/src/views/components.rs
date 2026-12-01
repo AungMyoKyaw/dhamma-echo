@@ -5,13 +5,13 @@ use std::{
 
 use unicode_segmentation::UnicodeSegmentation as _;
 
-use dhamma_catalogue::Talk;
+use dhamma_catalogue::{Talk, is_featured_teacher};
 use dhamma_downloads::DownloadStatus;
 use dhamma_i18n::{
     Copy as UiCopy, format_bytes, format_duration, format_number, format_rate, localize_digits,
 };
 use dhamma_library_state::RepeatMode;
-use dhamma_theme::{BaganTokens, DISPLAY_FONT, has_teacher_portrait};
+use dhamma_theme::{BaganTokens, DISPLAY_FONT, teacher_portrait_path};
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _,
     button::{Button, ButtonVariants as _},
@@ -63,18 +63,29 @@ pub fn page_title(title: impl Into<SharedString>, cx: &Context<DhammaApp>) -> im
 
 pub fn teacher_avatar(id: i64, name: &str, size_px: f32, is_dark: bool) -> AnyElement {
     let (bg, fg) = BaganTokens::seal_tint(is_dark, id);
-    if has_teacher_portrait(id) {
+    if let Some(portrait_path) = teacher_portrait_path(id) {
+        let is_featured = is_featured_teacher(id);
+        let bagan = if is_dark {
+            BaganTokens::dark()
+        } else {
+            BaganTokens::light()
+        };
         return div()
             .size(px(size_px))
             .flex_shrink_0()
             .rounded_full()
             .overflow_hidden()
-            .bg(bg)
-            .border_1()
-            .border_color(fg.opacity(0.3))
+            .bg(if is_featured { bagan.gold_soft } else { bg })
+            .map(|el| {
+                if is_featured {
+                    el.border_2().border_color(bagan.gold.opacity(0.65))
+                } else {
+                    el.border_1().border_color(fg.opacity(0.32))
+                }
+            })
             .child(
-                img(SharedString::from(format!("teachers/{id}.png")))
-                    .size(px(size_px))
+                img(SharedString::from(portrait_path))
+                    .size_full()
                     .rounded_full()
                     .object_fit(ObjectFit::Cover),
             )
@@ -208,25 +219,32 @@ pub fn render_talk_row(
                 s.bg(cx.theme().list_hover)
             }
         })
-        .child(
+        .child({
+            let is_row_buffering = is_current && app.is_buffering;
             Button::new(SharedString::from(format!("{row_id}-play")))
                 .small()
                 .map(|b| if is_current { b.primary() } else { b.ghost() })
-                .icon(svg_icon(if is_current && app.is_playing {
-                    "icons/pause.svg"
-                } else if is_native {
-                    "icons/play.svg"
-                } else {
-                    "icons/book.svg"
-                }))
+                .map(|b| {
+                    if is_row_buffering {
+                        b.child(Spinner::new().small())
+                    } else {
+                        b.icon(svg_icon(if is_current && app.is_playing {
+                            "icons/pause.svg"
+                        } else if is_native {
+                            "icons/play.svg"
+                        } else {
+                            "icons/book.svg"
+                        }))
+                    }
+                })
                 .on_click(cx.listener(move |this, _, window, cx| {
                     if this.current_talk.as_ref().map(|t| t.id) == Some(talk_for_play.id) {
                         this.toggle_play_pause(window, cx);
                     } else {
                         this.play_talk(talk_for_play.clone(), window, cx);
                     }
-                })),
-        )
+                }))
+        })
         .child(
             v_flex()
                 .id(SharedString::from(format!("{row_id}-main")))
@@ -406,12 +424,14 @@ pub fn render_player_bar(app: &DhammaApp, cx: &mut Context<DhammaApp>) -> impl I
     let bagan = app.bagan(cx);
     let copy = app.copy();
     let locale = app.settings.locale;
+    let is_dark = cx.theme().is_dark();
     let is_video = app
         .current_talk
         .as_ref()
         .map(|t| t.is_video())
         .unwrap_or(false);
-    let has_error = app.playback_error.is_some();
+    let playback_error = app.playback_error_text();
+    let is_initial_buffering = app.is_buffering && app.duration <= 0.0;
     let repeat_mode = app.settings.repeat_mode;
     let repeat_tooltip = match repeat_mode {
         RepeatMode::Off => copy.repeat_off(),
@@ -432,489 +452,619 @@ pub fn render_player_bar(app: &DhammaApp, cx: &mut Context<DhammaApp>) -> impl I
     let app_entity_vol = cx.entity().clone();
     let volume_slider = app.volume_slider.clone();
 
-    h_flex()
-        .id("player-bar")
+    v_flex()
         .w_full()
-        .h(px(82.))
-        .px_4()
-        .gap_3()
-        .items_center()
-        .bg(bagan.surface)
-        .border_t_1()
-        .border_color(cx.theme().border)
+        .when_some(playback_error, |col, err| {
+            col.child(
+                h_flex()
+                    .id("player-error-strip")
+                    .w_full()
+                    .px_4()
+                    .py_1p5()
+                    .gap_2()
+                    .items_center()
+                    .bg(bagan.danger_soft)
+                    .border_t_1()
+                    .border_color(cx.theme().border)
+                    .child(
+                        div()
+                            .id("player-error-text")
+                            .flex_1()
+                            .min_w_0()
+                            .text_xs()
+                            .text_color(bagan.danger)
+                            .truncate()
+                            .child(err),
+                    )
+                    .child(
+                        Button::new("player-retry")
+                            .xsmall()
+                            .ghost()
+                            .label(copy.retry())
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.retry_playback(window, cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("player-error-dismiss")
+                            .xsmall()
+                            .ghost()
+                            .icon(svg_icon("icons/x.svg"))
+                            .tooltip(copy.dismiss())
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.dismiss_playback_error(cx);
+                            })),
+                    ),
+            )
+        })
+        .when(
+            app.playback_error.is_none() && app.is_connecting_slowly,
+            |col| {
+                col.child(
+                    h_flex()
+                        .id("player-slow-strip")
+                        .w_full()
+                        .px_4()
+                        .py_1p5()
+                        .gap_2()
+                        .items_center()
+                        .bg(bagan.gold_soft)
+                        .border_t_1()
+                        .border_color(cx.theme().border)
+                        .child(Spinner::new().small())
+                        .child(
+                            div()
+                                .id("player-slow-text")
+                                .flex_1()
+                                .min_w_0()
+                                .text_xs()
+                                .text_color(bagan.gold)
+                                .truncate()
+                                .child(copy.connecting_slowly()),
+                        )
+                        .child(
+                            Button::new("player-slow-retry")
+                                .xsmall()
+                                .ghost()
+                                .label(copy.retry())
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.retry_playback(window, cx);
+                                })),
+                        )
+                        .child(
+                            Button::new("player-slow-cancel")
+                                .xsmall()
+                                .ghost()
+                                .label(copy.cancel())
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.cancel_loading(cx);
+                                })),
+                        ),
+                )
+            },
+        )
         .child(
-            // Left: Track info + Favorite + Error actions
             h_flex()
-                .w(px(230.))
-                .min_w(px(150.))
-                .gap_2()
+                .id("player-bar")
+                .w_full()
+                .h(px(82.))
+                .px_4()
+                .gap_3()
                 .items_center()
+                .bg(bagan.surface)
+                .border_t_1()
+                .border_color(cx.theme().border)
                 .child(
+                    // Left: Avatar + Track info + Favorite
+                    h_flex()
+                        .w(px(268.))
+                        .min_w(px(190.))
+                        .gap_2p5()
+                        .items_center()
+                        .when_some(app.current_talk.as_ref(), |row, talk| {
+                            row.child(
+                                div()
+                                    .id("player-avatar")
+                                    .flex_shrink_0()
+                                    .when_some(talk.teacher_id, |el, tid| {
+                                        el.cursor_pointer().on_click(cx.listener(
+                                            move |this, _, _, cx| {
+                                                this.navigate(Route::TeacherDetail(tid), cx);
+                                            },
+                                        ))
+                                    })
+                                    .child(teacher_avatar(
+                                        talk.teacher_id.unwrap_or(0),
+                                        &talk.teacher_name,
+                                        40.,
+                                        is_dark,
+                                    )),
+                            )
+                        })
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .gap(px(2.))
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                                        .text_color(cx.theme().foreground)
+                                        .truncate()
+                                        .child(
+                                            app.current_talk
+                                                .as_ref()
+                                                .map(|t| t.title.clone())
+                                                .unwrap_or_else(|| {
+                                                    copy.nothing_playing().to_string()
+                                                }),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .id("player-subtitle")
+                                        .text_xs()
+                                        .text_color(cx.theme().muted_foreground)
+                                        .truncate()
+                                        .when_some(
+                                            app.current_talk.as_ref().and_then(|t| t.teacher_id),
+                                            |el, tid| {
+                                                el.cursor_pointer()
+                                                    .hover(|s| s.text_color(bagan.lacquer))
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        this.navigate(
+                                                            Route::TeacherDetail(tid),
+                                                            cx,
+                                                        );
+                                                    }))
+                                            },
+                                        )
+                                        .child(
+                                            app.current_talk
+                                                .as_ref()
+                                                .map(|t| t.teacher_name.clone())
+                                                .unwrap_or_default(),
+                                        ),
+                                ),
+                        )
+                        .when_some(app.current_talk.as_ref().map(|t| t.id), |row, tid| {
+                            let is_fav = app.favorites.contains(&tid);
+                            row.child(
+                                Button::new("player-fav-btn")
+                                    .small()
+                                    .ghost()
+                                    .icon(svg_icon(if is_fav {
+                                        "icons/heart-filled.svg"
+                                    } else {
+                                        "icons/heart.svg"
+                                    }))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.toggle_favorite(tid, cx);
+                                    })),
+                            )
+                        }),
+                )
+                .child(
+                    // Center: Controls + Scrubber
                     v_flex()
                         .flex_1()
                         .min_w_0()
-                        .gap(px(2.))
+                        .items_center()
+                        .gap_1()
                         .child(
-                            div()
-                                .text_sm()
-                                .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                                .text_color(cx.theme().foreground)
-                                .truncate()
+                            h_flex()
+                                .gap_2()
+                                .items_center()
                                 .child(
-                                    app.current_talk
-                                        .as_ref()
-                                        .map(|t| t.title.clone())
-                                        .unwrap_or_else(|| copy.nothing_playing().to_string()),
+                                    Button::new("player-back-15")
+                                        .small()
+                                        .ghost()
+                                        .disabled(app.current_talk.is_none())
+                                        .icon(svg_icon("icons/backward15.svg"))
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.seek_by(-15.0, Some(window), cx);
+                                        })),
+                                )
+                                .child(
+                                    Button::new("player-toggle")
+                                        .primary()
+                                        .disabled(app.current_talk.is_none())
+                                        .map(|b| {
+                                            if app.is_buffering {
+                                                b.child(Spinner::new().small())
+                                            } else {
+                                                b.icon(svg_icon(if app.is_playing {
+                                                    "icons/pause.svg"
+                                                } else {
+                                                    "icons/play.svg"
+                                                }))
+                                            }
+                                        })
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.toggle_play_pause(window, cx);
+                                        })),
+                                )
+                                .child(
+                                    Button::new("player-fwd-15")
+                                        .small()
+                                        .ghost()
+                                        .disabled(app.current_talk.is_none())
+                                        .icon(svg_icon("icons/forward15.svg"))
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.seek_by(15.0, Some(window), cx);
+                                        })),
+                                )
+                                .child(
+                                    Button::new("player-next")
+                                        .small()
+                                        .ghost()
+                                        .disabled(app.queue_ids.is_empty())
+                                        .icon(svg_icon("icons/next.svg"))
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.play_next_in_queue(window, cx);
+                                        })),
                                 ),
                         )
-                        .child(if let Some(err) = app.playback_error.clone() {
+                        .child(
                             h_flex()
-                                .gap_1()
+                                .w_full()
+                                .max_w(px(500.))
+                                .gap_2()
                                 .items_center()
-                                .min_w_0()
                                 .child(
                                     div()
-                                        .id("player-error-text")
+                                        .min_w(px(48.))
+                                        .flex_shrink_0()
+                                        .whitespace_nowrap()
+                                        .text_right()
+                                        .text_xs()
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child(format_duration(app.position, locale)),
+                                )
+                                .child(if is_initial_buffering {
+                                    div()
+                                        .id("player-loading-bar")
                                         .flex_1()
                                         .min_w_0()
+                                        .px_1()
+                                        .h(px(20.))
+                                        .flex()
+                                        .items_center()
+                                        .child(
+                                            div()
+                                                .w_full()
+                                                .h(px(4.))
+                                                .rounded_full()
+                                                .bg(bagan.lacquer_soft)
+                                                .overflow_hidden()
+                                                .child(
+                                                    div()
+                                                        .w(px(96.))
+                                                        .h_full()
+                                                        .rounded_full()
+                                                        .bg(bagan.lacquer),
+                                                ),
+                                        )
+                                        .into_any_element()
+                                } else {
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .px_1()
+                                        .child(
+                                            Slider::new(&app.scrubber)
+                                                .accessibility_label("Seek playback"),
+                                        )
+                                        .into_any_element()
+                                })
+                                .child(
+                                    div()
+                                        .min_w(px(48.))
+                                        .flex_shrink_0()
+                                        .whitespace_nowrap()
                                         .text_xs()
-                                        .text_color(bagan.danger)
-                                        .truncate()
-                                        .child(err),
-                                )
-                                .child(
-                                    Button::new("player-retry")
-                                        .xsmall()
-                                        .ghost()
-                                        .label(copy.retry())
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.retry_playback(window, cx);
-                                        })),
-                                )
-                                .child(
-                                    Button::new("player-error-dismiss")
-                                        .xsmall()
-                                        .ghost()
-                                        .icon(svg_icon("icons/x.svg"))
-                                        .tooltip(copy.dismiss())
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.dismiss_playback_error(cx);
-                                        })),
-                                )
-                                .into_any_element()
-                        } else {
-                            div()
-                                .id("player-subtitle")
-                                .text_xs()
-                                .text_color(cx.theme().muted_foreground)
-                                .truncate()
-                                .when_some(
-                                    app.current_talk.as_ref().and_then(|t| t.teacher_id),
-                                    |el, tid| {
-                                        el.cursor_pointer()
-                                            .hover(|s| s.text_color(bagan.lacquer))
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.navigate(Route::TeacherDetail(tid), cx);
-                                            }))
-                                    },
-                                )
-                                .child(
-                                    app.current_talk
-                                        .as_ref()
-                                        .map(|t| t.teacher_name.clone())
-                                        .unwrap_or_default(),
-                                )
-                                .into_any_element()
-                        }),
-                )
-                .when(!has_error, |row| {
-                    row.when_some(app.current_talk.as_ref().map(|t| t.id), |row, tid| {
-                        let is_fav = app.favorites.contains(&tid);
-                        row.child(
-                            Button::new("player-fav-btn")
-                                .small()
-                                .ghost()
-                                .icon(svg_icon(if is_fav {
-                                    "icons/heart-filled.svg"
-                                } else {
-                                    "icons/heart.svg"
-                                }))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.toggle_favorite(tid, cx);
-                                })),
-                        )
-                    })
-                }),
-        )
-        .child(
-            // Center: Controls + Scrubber
-            v_flex()
-                .flex_1()
-                .min_w_0()
-                .items_center()
-                .gap_1()
-                .child(
-                    h_flex()
-                        .gap_2()
-                        .items_center()
-                        .child(
-                            Button::new("player-back-15")
-                                .small()
-                                .ghost()
-                                .disabled(app.current_talk.is_none())
-                                .icon(svg_icon("icons/backward15.svg"))
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.seek_by(-15.0, Some(window), cx);
-                                })),
-                        )
-                        .child(
-                            Button::new("player-toggle")
-                                .primary()
-                                .disabled(app.current_talk.is_none())
-                                .icon(svg_icon(if app.is_playing {
-                                    "icons/pause.svg"
-                                } else {
-                                    "icons/play.svg"
-                                }))
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.toggle_play_pause(window, cx);
-                                })),
-                        )
-                        .child(
-                            Button::new("player-fwd-15")
-                                .small()
-                                .ghost()
-                                .disabled(app.current_talk.is_none())
-                                .icon(svg_icon("icons/forward15.svg"))
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.seek_by(15.0, Some(window), cx);
-                                })),
-                        )
-                        .when(app.is_buffering, |row| row.child(Spinner::new().small()))
-                        .child(
-                            Button::new("player-next")
-                                .small()
-                                .ghost()
-                                .disabled(app.queue_ids.is_empty())
-                                .icon(svg_icon("icons/next.svg"))
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.play_next_in_queue(window, cx);
-                                })),
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child(if is_initial_buffering {
+                                            copy.connecting().to_string()
+                                        } else {
+                                            format_duration(app.duration, locale)
+                                        }),
+                                ),
                         ),
                 )
                 .child(
+                    // Right: Repeat, Sleep Timer, Volume, Speed, Video, Queue Sheet
                     h_flex()
-                        .w_full()
-                        .max_w(px(500.))
-                        .gap_2()
+                        .gap_1()
                         .items_center()
+                        .flex_shrink_0()
                         .child(
-                            div()
-                                .min_w(px(48.))
-                                .flex_shrink_0()
-                                .whitespace_nowrap()
-                                .text_right()
-                                .text_xs()
-                                .text_color(cx.theme().muted_foreground)
-                                .child(format_duration(app.position, locale)),
-                        )
-                        .child(
-                            div().flex_1().min_w_0().px_1().child(
-                                Slider::new(&app.scrubber).accessibility_label("Seek playback"),
-                            ),
-                        )
-                        .child(
-                            div()
-                                .min_w(px(48.))
-                                .flex_shrink_0()
-                                .whitespace_nowrap()
-                                .text_xs()
-                                .text_color(cx.theme().muted_foreground)
-                                .child(format_duration(app.duration, locale)),
-                        ),
-                ),
-        )
-        .child(
-            // Right: Repeat, Sleep Timer, Volume, Speed, Video, Queue Sheet
-            h_flex()
-                .gap_1()
-                .items_center()
-                .flex_shrink_0()
-                .child(
-                    Button::new("player-repeat")
-                        .small()
-                        .map(|b| {
-                            if repeat_mode != RepeatMode::Off {
-                                b.primary()
-                            } else {
-                                b.ghost()
-                            }
-                        })
-                        .icon(svg_icon(if repeat_mode == RepeatMode::One {
-                            "icons/repeat-1.svg"
-                        } else {
-                            "icons/repeat.svg"
-                        }))
-                        .tooltip(repeat_tooltip)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.cycle_repeat_mode(cx);
-                        })),
-                )
-                .child(
-                    Popover::new("player-sleep-popover")
-                        .anchor(Anchor::BottomRight)
-                        .trigger(
-                            Button::new("player-sleep-btn")
+                            Button::new("player-repeat")
                                 .small()
                                 .map(|b| {
-                                    if app.sleep_timer != SleepTimer::Off {
+                                    if repeat_mode != RepeatMode::Off {
                                         b.primary()
                                     } else {
                                         b.ghost()
                                     }
                                 })
-                                .icon(svg_icon("icons/moon.svg"))
-                                .label(sleep_label)
-                                .tooltip(copy.sleep_timer()),
-                        )
-                        .content(move |_, _, cx| {
-                            let app_for_off = app_entity_sleep.clone();
-                            let app_for_15 = app_entity_sleep.clone();
-                            let app_for_30 = app_entity_sleep.clone();
-                            let app_for_60 = app_entity_sleep.clone();
-                            let app_for_end = app_entity_sleep.clone();
-                            let current_timer = app_entity_sleep.read(cx).sleep_timer;
-                            let c = app_entity_sleep.read(cx).copy();
-
-                            v_flex()
-                                .w(px(170.))
-                                .gap_1()
-                                .child(
-                                    div()
-                                        .px_2()
-                                        .py_1()
-                                        .text_xs()
-                                        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                                        .text_color(cx.theme().muted_foreground)
-                                        .child(c.sleep_timer()),
-                                )
-                                .child(
-                                    Button::new("sleep-opt-off")
-                                        .small()
-                                        .w_full()
-                                        .justify_start()
-                                        .map(|b| {
-                                            if current_timer == SleepTimer::Off {
-                                                b.primary()
-                                            } else {
-                                                b.ghost()
-                                            }
-                                        })
-                                        .label(c.sleep_off())
-                                        .on_click(move |_, _, cx| {
-                                            app_for_off.update(cx, |a, cx| {
-                                                a.set_sleep_timer(SleepTimer::Off, cx)
-                                            });
-                                        }),
-                                )
-                                .child(
-                                    Button::new("sleep-opt-15")
-                                        .small()
-                                        .w_full()
-                                        .justify_start()
-                                        .ghost()
-                                        .label(c.sleep_minutes(15))
-                                        .on_click(move |_, _, cx| {
-                                            app_for_15.update(cx, |a, cx| {
-                                                a.set_sleep_timer(
-                                                    SleepTimer::Until(
-                                                        Instant::now()
-                                                            + Duration::from_secs(15 * 60),
-                                                    ),
-                                                    cx,
-                                                )
-                                            });
-                                        }),
-                                )
-                                .child(
-                                    Button::new("sleep-opt-30")
-                                        .small()
-                                        .w_full()
-                                        .justify_start()
-                                        .ghost()
-                                        .label(c.sleep_minutes(30))
-                                        .on_click(move |_, _, cx| {
-                                            app_for_30.update(cx, |a, cx| {
-                                                a.set_sleep_timer(
-                                                    SleepTimer::Until(
-                                                        Instant::now()
-                                                            + Duration::from_secs(30 * 60),
-                                                    ),
-                                                    cx,
-                                                )
-                                            });
-                                        }),
-                                )
-                                .child(
-                                    Button::new("sleep-opt-60")
-                                        .small()
-                                        .w_full()
-                                        .justify_start()
-                                        .ghost()
-                                        .label(c.sleep_minutes(60))
-                                        .on_click(move |_, _, cx| {
-                                            app_for_60.update(cx, |a, cx| {
-                                                a.set_sleep_timer(
-                                                    SleepTimer::Until(
-                                                        Instant::now()
-                                                            + Duration::from_secs(60 * 60),
-                                                    ),
-                                                    cx,
-                                                )
-                                            });
-                                        }),
-                                )
-                                .child(
-                                    Button::new("sleep-opt-end")
-                                        .small()
-                                        .w_full()
-                                        .justify_start()
-                                        .map(|b| {
-                                            if current_timer == SleepTimer::EndOfTalk {
-                                                b.primary()
-                                            } else {
-                                                b.ghost()
-                                            }
-                                        })
-                                        .label(c.sleep_end_of_talk())
-                                        .on_click(move |_, _, cx| {
-                                            app_for_end.update(cx, |a, cx| {
-                                                a.set_sleep_timer(SleepTimer::EndOfTalk, cx)
-                                            });
-                                        }),
-                                )
-                        }),
-                )
-                .child(
-                    Popover::new("player-vol-popover")
-                        .anchor(Anchor::BottomRight)
-                        .trigger(
-                            Button::new("player-vol-btn")
-                                .small()
-                                .ghost()
-                                .icon(svg_icon(if is_muted {
-                                    "icons/volume-x.svg"
+                                .icon(svg_icon(if repeat_mode == RepeatMode::One {
+                                    "icons/repeat-1.svg"
                                 } else {
-                                    "icons/volume-2.svg"
+                                    "icons/repeat.svg"
                                 }))
-                                .tooltip(copy.volume()),
+                                .tooltip(repeat_tooltip)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.cycle_repeat_mode(cx);
+                                })),
                         )
-                        .content(move |_, _, cx| {
-                            let app_mute = app_entity_vol.clone();
-                            let muted = app_entity_vol.read(cx).settings.muted;
-                            let vol_pct =
-                                (app_entity_vol.read(cx).settings.volume * 100.0).round() as i64;
-                            let c = app_entity_vol.read(cx).copy();
-                            let loc = app_entity_vol.read(cx).settings.locale;
+                        .child(
+                            Popover::new("player-sleep-popover")
+                                .anchor(Anchor::BottomRight)
+                                .trigger(
+                                    Button::new("player-sleep-btn")
+                                        .small()
+                                        .map(|b| {
+                                            if app.sleep_timer != SleepTimer::Off {
+                                                b.primary()
+                                            } else {
+                                                b.ghost()
+                                            }
+                                        })
+                                        .icon(svg_icon("icons/moon.svg"))
+                                        .label(sleep_label)
+                                        .tooltip(copy.sleep_timer()),
+                                )
+                                .content(move |_, _, cx| {
+                                    let app_for_off = app_entity_sleep.clone();
+                                    let app_for_15 = app_entity_sleep.clone();
+                                    let app_for_30 = app_entity_sleep.clone();
+                                    let app_for_60 = app_entity_sleep.clone();
+                                    let app_for_end = app_entity_sleep.clone();
+                                    let current_timer = app_entity_sleep.read(cx).sleep_timer;
+                                    let c = app_entity_sleep.read(cx).copy();
 
-                            v_flex()
-                                .w(px(190.))
-                                .gap_2()
-                                .child(
-                                    h_flex()
-                                        .justify_between()
-                                        .items_center()
+                                    v_flex()
+                                        .w(px(170.))
+                                        .gap_1()
                                         .child(
                                             div()
+                                                .px_2()
+                                                .py_1()
                                                 .text_xs()
                                                 .font_weight(gpui_kit::FontWeight::SEMIBOLD)
                                                 .text_color(cx.theme().muted_foreground)
-                                                .child(c.volume()),
+                                                .child(c.sleep_timer()),
                                         )
                                         .child(
-                                            div()
-                                                .text_xs()
-                                                .text_color(cx.theme().muted_foreground)
-                                                .child(localize_digits(
-                                                    &format!("{vol_pct}%"),
-                                                    loc,
-                                                )),
-                                        ),
-                                )
-                                .child(
-                                    h_flex()
-                                        .gap_2()
-                                        .items_center()
-                                        .child(
-                                            Button::new("vol-mute-toggle")
-                                                .xsmall()
-                                                .ghost()
-                                                .icon(svg_icon(if muted {
-                                                    "icons/volume-x.svg"
-                                                } else {
-                                                    "icons/volume-2.svg"
-                                                }))
-                                                .tooltip(if muted { c.unmute() } else { c.mute() })
+                                            Button::new("sleep-opt-off")
+                                                .small()
+                                                .w_full()
+                                                .justify_start()
+                                                .map(|b| {
+                                                    if current_timer == SleepTimer::Off {
+                                                        b.primary()
+                                                    } else {
+                                                        b.ghost()
+                                                    }
+                                                })
+                                                .label(c.sleep_off())
                                                 .on_click(move |_, _, cx| {
-                                                    app_mute.update(cx, |a, cx| a.toggle_mute(cx));
+                                                    app_for_off.update(cx, |a, cx| {
+                                                        a.set_sleep_timer(SleepTimer::Off, cx)
+                                                    });
                                                 }),
                                         )
                                         .child(
-                                            div().flex_1().child(
-                                                Slider::new(&volume_slider)
-                                                    .accessibility_label("Volume"),
-                                            ),
-                                        ),
+                                            Button::new("sleep-opt-15")
+                                                .small()
+                                                .w_full()
+                                                .justify_start()
+                                                .ghost()
+                                                .label(c.sleep_minutes(15))
+                                                .on_click(move |_, _, cx| {
+                                                    app_for_15.update(cx, |a, cx| {
+                                                        a.set_sleep_timer(
+                                                            SleepTimer::Until(
+                                                                Instant::now()
+                                                                    + Duration::from_secs(15 * 60),
+                                                            ),
+                                                            cx,
+                                                        )
+                                                    });
+                                                }),
+                                        )
+                                        .child(
+                                            Button::new("sleep-opt-30")
+                                                .small()
+                                                .w_full()
+                                                .justify_start()
+                                                .ghost()
+                                                .label(c.sleep_minutes(30))
+                                                .on_click(move |_, _, cx| {
+                                                    app_for_30.update(cx, |a, cx| {
+                                                        a.set_sleep_timer(
+                                                            SleepTimer::Until(
+                                                                Instant::now()
+                                                                    + Duration::from_secs(30 * 60),
+                                                            ),
+                                                            cx,
+                                                        )
+                                                    });
+                                                }),
+                                        )
+                                        .child(
+                                            Button::new("sleep-opt-60")
+                                                .small()
+                                                .w_full()
+                                                .justify_start()
+                                                .ghost()
+                                                .label(c.sleep_minutes(60))
+                                                .on_click(move |_, _, cx| {
+                                                    app_for_60.update(cx, |a, cx| {
+                                                        a.set_sleep_timer(
+                                                            SleepTimer::Until(
+                                                                Instant::now()
+                                                                    + Duration::from_secs(60 * 60),
+                                                            ),
+                                                            cx,
+                                                        )
+                                                    });
+                                                }),
+                                        )
+                                        .child(
+                                            Button::new("sleep-opt-end")
+                                                .small()
+                                                .w_full()
+                                                .justify_start()
+                                                .map(|b| {
+                                                    if current_timer == SleepTimer::EndOfTalk {
+                                                        b.primary()
+                                                    } else {
+                                                        b.ghost()
+                                                    }
+                                                })
+                                                .label(c.sleep_end_of_talk())
+                                                .on_click(move |_, _, cx| {
+                                                    app_for_end.update(cx, |a, cx| {
+                                                        a.set_sleep_timer(SleepTimer::EndOfTalk, cx)
+                                                    });
+                                                }),
+                                        )
+                                }),
+                        )
+                        .child(
+                            Popover::new("player-vol-popover")
+                                .anchor(Anchor::BottomRight)
+                                .trigger(
+                                    Button::new("player-vol-btn")
+                                        .small()
+                                        .ghost()
+                                        .icon(svg_icon(if is_muted {
+                                            "icons/volume-x.svg"
+                                        } else {
+                                            "icons/volume-2.svg"
+                                        }))
+                                        .tooltip(copy.volume()),
                                 )
-                        }),
-                )
-                .child(
-                    Button::new("player-rate")
-                        .small()
-                        .ghost()
-                        .label(format_rate(app.settings.playback_rate, locale))
-                        .on_click(cx.listener(|this, _, _, cx| this.cycle_playback_rate(cx))),
-                )
-                .when(is_video, |row| {
-                    row.child(
-                        Button::new("player-fullscreen")
-                            .small()
-                            .ghost()
-                            .icon(svg_icon(if app.video_fullscreen {
-                                "icons/exit-fullscreen.svg"
-                            } else {
-                                "icons/fullscreen.svg"
-                            }))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.video_fullscreen = !this.video_fullscreen;
-                                if this.video_fullscreen {
-                                    this.video_minimized = false;
-                                }
-                                cx.notify();
-                            })),
-                    )
-                })
-                .child(
-                    Button::new("player-queue-btn")
-                        .small()
-                        .ghost()
-                        .icon(svg_icon("icons/queue.svg"))
-                        .tooltip(copy.queue())
-                        .label(if app.queue_ids.is_empty() {
-                            String::new()
-                        } else {
-                            format_number(app.queue_ids.len() as i64, locale)
+                                .content(move |_, _, cx| {
+                                    let app_mute = app_entity_vol.clone();
+                                    let muted = app_entity_vol.read(cx).settings.muted;
+                                    let vol_pct = (app_entity_vol.read(cx).settings.volume * 100.0)
+                                        .round()
+                                        as i64;
+                                    let c = app_entity_vol.read(cx).copy();
+                                    let loc = app_entity_vol.read(cx).settings.locale;
+
+                                    v_flex()
+                                        .w(px(190.))
+                                        .gap_2()
+                                        .child(
+                                            h_flex()
+                                                .justify_between()
+                                                .items_center()
+                                                .child(
+                                                    div()
+                                                        .text_xs()
+                                                        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                                                        .text_color(cx.theme().muted_foreground)
+                                                        .child(c.volume()),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .text_xs()
+                                                        .text_color(cx.theme().muted_foreground)
+                                                        .child(localize_digits(
+                                                            &format!("{vol_pct}%"),
+                                                            loc,
+                                                        )),
+                                                ),
+                                        )
+                                        .child(
+                                            h_flex()
+                                                .gap_2()
+                                                .items_center()
+                                                .child(
+                                                    Button::new("vol-mute-toggle")
+                                                        .xsmall()
+                                                        .ghost()
+                                                        .icon(svg_icon(if muted {
+                                                            "icons/volume-x.svg"
+                                                        } else {
+                                                            "icons/volume-2.svg"
+                                                        }))
+                                                        .tooltip(if muted {
+                                                            c.unmute()
+                                                        } else {
+                                                            c.mute()
+                                                        })
+                                                        .on_click(move |_, _, cx| {
+                                                            app_mute.update(cx, |a, cx| {
+                                                                a.toggle_mute(cx)
+                                                            });
+                                                        }),
+                                                )
+                                                .child(
+                                                    div().flex_1().child(
+                                                        Slider::new(&volume_slider)
+                                                            .accessibility_label("Volume"),
+                                                    ),
+                                                ),
+                                        )
+                                }),
+                        )
+                        .child(
+                            Button::new("player-rate")
+                                .small()
+                                .ghost()
+                                .label(format_rate(app.settings.playback_rate, locale))
+                                .on_click(
+                                    cx.listener(|this, _, _, cx| this.cycle_playback_rate(cx)),
+                                ),
+                        )
+                        .when(is_video, |row| {
+                            row.child(
+                                Button::new("player-fullscreen")
+                                    .small()
+                                    .ghost()
+                                    .icon(svg_icon(if app.video_fullscreen {
+                                        "icons/exit-fullscreen.svg"
+                                    } else {
+                                        "icons/fullscreen.svg"
+                                    }))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.video_fullscreen = !this.video_fullscreen;
+                                        if this.video_fullscreen {
+                                            this.video_minimized = false;
+                                        }
+                                        cx.notify();
+                                    })),
+                            )
                         })
-                        .on_click(cx.listener(|_, _, window, cx| {
-                            let entity = cx.entity().clone();
-                            open_queue_sheet(entity, window, cx);
-                        })),
+                        .child(
+                            Button::new("player-queue-btn")
+                                .small()
+                                .ghost()
+                                .icon(svg_icon("icons/queue.svg"))
+                                .tooltip(copy.queue())
+                                .label(if app.queue_ids.is_empty() {
+                                    String::new()
+                                } else {
+                                    format_number(app.queue_ids.len() as i64, locale)
+                                })
+                                .on_click(cx.listener(|_, _, window, cx| {
+                                    let entity = cx.entity().clone();
+                                    open_queue_sheet(entity, window, cx);
+                                })),
+                        ),
                 ),
         )
 }
 
 pub fn open_queue_sheet(app_entity: Entity<DhammaApp>, window: &mut Window, cx: &mut App) {
     window.open_sheet(cx, move |sheet, _window, cx| {
+        let is_dark = cx.theme().is_dark();
         let queue_talks = app_entity.read(cx).queue_talks.clone();
         let can_undo = !app_entity.read(cx).last_cleared_queue.is_empty();
         let copy = app_entity.read(cx).copy();
@@ -992,11 +1142,17 @@ pub fn open_queue_sheet(app_entity: Entity<DhammaApp>, window: &mut Window, cx: 
                                     h_flex()
                                         .id(SharedString::from(format!("q-item-{idx}")))
                                         .p_2()
-                                        .gap_2()
+                                        .gap_2p5()
                                         .rounded(px(8.))
                                         .items_center()
                                         .justify_between()
                                         .hover(|s| s.bg(cx.theme().list_hover))
+                                        .child(teacher_avatar(
+                                            talk.teacher_id.unwrap_or(0),
+                                            &talk.teacher_name,
+                                            28.,
+                                            is_dark,
+                                        ))
                                         .child(
                                             v_flex()
                                                 .flex_1()
@@ -1074,6 +1230,7 @@ pub fn open_command_palette_dialog(
         let results = app_entity.read(cx).command_results.clone();
         let selected_idx = app_entity.read(cx).command_selected_idx;
         let copy = app_entity.read(cx).copy();
+        let is_dark = cx.theme().is_dark();
         let bagan = app_entity.read(cx).bagan(cx);
         let no_results = results.teachers.is_empty()
             && results.collections.is_empty()
@@ -1185,10 +1342,12 @@ pub fn open_command_palette_dialog(
                                                                     });
                                                                     window.close_dialog(cx);
                                                                 })
-                                                                .child(
-                                                                    svg_icon("icons/teachers.svg")
-                                                                        .size(px(14.)),
-                                                                )
+                                                                .child(teacher_avatar(
+                                                                    tid,
+                                                                    &teacher.name,
+                                                                    22.,
+                                                                    is_dark,
+                                                                ))
                                                                 .child(
                                                                     div()
                                                                         .flex_1()

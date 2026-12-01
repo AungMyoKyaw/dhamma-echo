@@ -18,7 +18,7 @@ use gpui_kit::{
 use crate::{
     routes::Route,
     state::DhammaApp,
-    views::components::{page_title, render_talk_row, svg_icon},
+    views::components::{page_title, render_talk_row, svg_icon, teacher_avatar},
 };
 
 pub fn render_collections(app: &DhammaApp, cx: &mut Context<DhammaApp>) -> impl IntoElement {
@@ -196,6 +196,7 @@ pub fn render_collection_detail(app: &DhammaApp, cx: &mut Context<DhammaApp>) ->
             )
             .into_any_element();
     };
+    let is_dark = cx.theme().is_dark();
     let tracks_for_play = detail.tracks.clone();
     let tracks_for_dl = detail.tracks.clone();
     let item_sizes = app.item_sizes_for_collection_detail();
@@ -215,21 +216,46 @@ pub fn render_collection_detail(app: &DhammaApp, cx: &mut Context<DhammaApp>) ->
                 .items_end()
                 .gap_4()
                 .child(
-                    v_flex()
+                    h_flex()
                         .flex_1()
                         .min_w_0()
-                        .gap_1()
-                        .child(page_title(detail.name.clone(), cx))
+                        .items_center()
+                        .gap_3p5()
                         .child(
                             div()
-                                .text_sm()
-                                .text_color(cx.theme().muted_foreground)
-                                .child(format!(
-                                    "{} · {} {}",
-                                    detail.teacher_name,
-                                    format_number(detail.talk_count, locale),
-                                    copy.talks_unit()
+                                .id("col-detail-teacher-avatar")
+                                .flex_shrink_0()
+                                .when_some(detail.teacher_id, |el, tid| {
+                                    el.cursor_pointer().on_click(cx.listener(
+                                        move |this, _, _, cx| {
+                                            this.navigate(Route::TeacherDetail(tid), cx);
+                                        },
+                                    ))
+                                })
+                                .child(teacher_avatar(
+                                    detail.teacher_id.unwrap_or(0),
+                                    &detail.teacher_name,
+                                    48.,
+                                    is_dark,
                                 )),
+                        )
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .gap_1()
+                                .child(page_title(detail.name.clone(), cx))
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child(format!(
+                                            "{} · {} {}",
+                                            detail.teacher_name,
+                                            format_number(detail.talk_count, locale),
+                                            copy.talks_unit()
+                                        )),
+                                ),
                         ),
                 )
                 .child(

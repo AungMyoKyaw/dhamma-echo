@@ -9,7 +9,7 @@ use std::{
 use rodio::{Decoder, OutputStream, Sink, Source};
 use url::Url;
 
-use crate::{PlaybackEvent, PlaybackSnapshot, VideoFrame};
+use crate::{PlaybackError, PlaybackEvent, PlaybackSnapshot, VideoFrame};
 
 pub struct Playback {
     _stream: Option<OutputStream>,
@@ -141,7 +141,7 @@ impl Playback {
             && let Some(err) = guard.take()
         {
             self.requested_play = false;
-            events.push(PlaybackEvent::Failed(err));
+            events.push(PlaybackEvent::Failed(PlaybackError::Backend(err)));
             return events;
         }
         if let Some(sink) = &self.sink {
@@ -151,6 +151,7 @@ impl Playback {
             events.push(PlaybackEvent::Progress(PlaybackSnapshot {
                 is_playing: playing,
                 is_buffering: false,
+                is_connecting_slowly: false,
                 position: self.position,
                 duration: self.duration,
             }));

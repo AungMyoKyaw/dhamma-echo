@@ -13,6 +13,7 @@ use rust_embed::RustEmbed;
 #[include = "fonts/*.ttf"]
 #[include = "icons/*.svg"]
 #[include = "teachers/*.png"]
+#[include = "teachers/*.jpg"]
 struct EmbeddedAppAssets;
 
 /// Composite AssetSource: serves GPUI Kit's bundled Lucide SVG icons for standard
@@ -54,9 +55,22 @@ pub fn register_bundled_fonts(cx: &App) {
 
 pub const DISPLAY_FONT: &str = "Source Serif 4";
 
-/// Returns true if an embedded portrait PNG exists for the given teacher ID.
+/// Returns the embedded asset path for a teacher's portrait if present.
+pub fn teacher_portrait_path(id: i64) -> Option<String> {
+    let png = format!("teachers/{id}.png");
+    if EmbeddedAppAssets::get(&png).is_some() {
+        return Some(png);
+    }
+    let jpg = format!("teachers/{id}.jpg");
+    if EmbeddedAppAssets::get(&jpg).is_some() {
+        return Some(jpg);
+    }
+    None
+}
+
+/// Returns true if an embedded portrait exists for the given teacher ID.
 pub fn has_teacher_portrait(id: i64) -> bool {
-    EmbeddedAppAssets::get(&format!("teachers/{id}.png")).is_some()
+    teacher_portrait_path(id).is_some()
 }
 
 /// Extra Bagan Manuscript accent tokens not represented in generic ThemeColor.
